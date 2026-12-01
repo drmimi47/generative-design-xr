@@ -20,6 +20,10 @@ import { WorldView } from './worldView.js';
 import { WorldLight } from './worldLight.js';
 import { surfaceUniforms } from './surfaceMaterial.js';
 import { centre } from './generate/model.js';
+import { demoRooms } from './generate/demo.js';
+import savedRooms from './generate/saved-rooms.json';
+import { OpeningsLayer } from './openings/layer.js';
+import { OpeningsPanel } from './openings/panel.js';
 import { feelReference } from './generate/feelField.js';
 
 // ------------------------------------------------------------- renderer
@@ -104,6 +108,36 @@ world.onSwitch = (rec, { spawned, from }) => {
   if (world.isKept(rec)) design.send(link);
   link.send(world.worldMessage());
 };
+
+// ------------------------------------------------------------- openings
+// Parametric systems in the openings (src/openings): screens, fins, louvers,
+// kinetic panels, waffle grids. Transform mode: every 3 steps you walk,
+// every opening's genes mutate and it morphs into its next generation.
+const openings = new OpeningsLayer(scene, world, { renderer, room });
+const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
+design.openingSystems = () => openings.message(); // goes out with the design (exchange/design.json)
+
+// "3 rooms": replace the world with three new connected rooms, every wall
+// and ceiling built, with doorways, windows and skylights (generate/demo.js),
+// and stand in the middle of the first.
+document.getElementById('demo-rooms').addEventListener('click', () => {
+  if (feel.busy) feel.cancel();
+  if (edge.active) edge.cancel();
+  world.load(demoRooms());
+  const [cx, cz] = centre(design.state);
+  look.reset(cx, cz);
+  hud.toast('Three new rooms · random sizes and openings, every wall and ceiling built');
+});
+
+// "3 rooms preset": the three rooms you kept (generate/saved-rooms.json), the same every time.
+document.getElementById('saved-rooms').addEventListener('click', () => {
+  if (feel.busy) feel.cancel();
+  if (edge.active) edge.cancel();
+  world.load(structuredClone(savedRooms));
+  const [cx, cz] = centre(design.state);
+  look.reset(cx, cz);
+  hud.toast('Three preset rooms');
+});
 
 // Every change (approval, edge edit, undo) is rebuilt and sent to the
 // vision server, which writes exchange/openings.json + exchange/design.json
@@ -200,6 +234,9 @@ window.addEventListener('keydown', (e) => {
     walkThrough = !walkThrough;
     hud.toast(walkThrough ? 'Walk through on · doorways and unbuilt walls' : 'Walk through off · stay in this room');
   }
+  if (k === 't') openingsPanel.toggleLive();
+  if (k === 'n') openingsPanel.next();
+  if (k === 'b') openingsPanel.back();
   if (k === '3') {
     feel.buildable = !feel.buildable;
     hud.toast(feel.buildable ? 'Buildable rules on · standard sizes, 15 cm module' : 'Buildable rules off · free sizes');
@@ -368,6 +405,8 @@ function frame(now) {
   if (worldLight.applyCells(room)) room.update(room.state, { steady: true }); // walls next to a phantom: shared-wall reveals
   worldLight.tick(dt, camera.position);
   worldView.update(camera.position, lit); // the other rooms (only the ones near you are drawn)
+  openings.update(dt, camera.position, camera);
+  openingsPanel.tick();
   // Walls clear softly as you walk up to them (not while designing one, or when you can't leave).
   const see = surfaceUniforms.uSeeOn;
   see.value += ((free && !feel.busy && !edge.active ? 1 : 0) - see.value) * (1 - Math.exp(-dt * 4));
@@ -396,4 +435,4 @@ window.addEventListener('resize', () => {
 });
 
 // Debug handle for the console.
-window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, renderer,labels, perf };
+window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, openings, openingsPanel, renderer, labels, perf };

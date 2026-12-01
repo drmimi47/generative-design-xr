@@ -17,6 +17,9 @@ import {
 } from '../src/generate/world.js';
 import { World } from '../src/world.js';
 import { Design } from '../src/design.js';
+import { openingFromUV } from '../src/generate/model.js';
+import { demoRooms } from '../src/generate/demo.js';
+import { SYSTEMS, systemsFor, build, freshGenome, mutate as mutateSystem } from '../src/openings/systems.js';
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -1068,6 +1071,124 @@ section('Walkable world: phantoms, seams, undo, a random walk');
   }
 }
 // ======================================================= feel dial: picks change only what they ask (end)
+
+// ================================================== opening systems (src/openings)
+section('Opening systems: screens, fins, louvers, kinetic panels, waffle grids');
+{
+  const R = (() => { let s = 777; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })();
+  const sizes = [[0.3, 0.6], [1.2, 0.75], [2.4, 1.6], [0.5, 1.5]]; // half widths x half heights: small to large
+  let finite = true, intoRoom = 0, outside = 0, empty = 0, builds = 0;
+  for (const [id, sys] of Object.entries(SYSTEMS)) {
+    for (const sky of [false, true]) {
+      if (sky ? !sys.sky : !sys.wall) continue;
+      for (const [a, b] of sizes) {
+        for (let k = 0; k < 12; k++) {
+          const g = Object.fromEntries(sys.genes.map(([gid]) => [gid, k < 2 ? k : R()])); // the corners (all 0, all 1) and random ones
+          const ctx = { a, b, T: 0.3, sky, seed: k + 1, sun: [R() - 0.5, R(), -R()], eye: [R() * 4 - 2, R() * 3 - 1.5, 1 + R() * 3] };
+          const m = build({ system: id, g }, ctx);
+          builds++;
+          if (!m.pos.length) empty++;
+          for (let i = 0; i < m.pos.length; i += 3) {
+            const x = m.pos[i], y = m.pos[i + 1], z = m.pos[i + 2];
+            if (!Number.isFinite(x + y + z)) { finite = false; continue; }
+            if (z > 0.02) intoRoom++;
+            if (Math.abs(x) > a + 0.7 || Math.abs(y) > b + 0.7 || z < -1.2) outside++;
+          }
+        }
+      }
+    }
+  }
+  ok(finite && empty === 0, `every system builds for every opening size (${builds} builds, none empty, no bad numbers)`);
+  ok(intoRoom === 0, `no system ever comes into the room: it stays in the wall's thickness and outside (${intoRoom} points inside)`);
+  ok(outside === 0, `every system stays at its opening (${outside} points far off)`);
+  // Mutation: genes stay in range, systems fit where they are (no fins in a skylight, no waffle in a wall).
+  let inRange = true, fits = true, switched = 0;
+  for (const sky of [false, true]) {
+    let gen = freshGenome(sky, R);
+    for (let k = 0; k < 300; k++) {
+      const next = mutateSystem(gen, sky, R);
+      if (next.system !== gen.system) switched++;
+      gen = next;
+      if (!systemsFor(sky).includes(gen.system)) fits = false;
+      if (Object.values(gen.g).some((v) => !(v >= 0 && v <= 1))) inRange = false;
+      if (SYSTEMS[gen.system].genes.some(([gid]) => !(gid in gen.g))) inRange = false;
+    }
+  }
+  ok(inRange && fits, '600 generations of mutation: every gene stays 0..1, and every opening only takes up systems that fit it');
+  ok(switched > 20 && switched < 200, `now and then an opening takes up another system (${switched} times in 600 generations)`);
+}
+
+// ================================================== the "3 rooms" button (generate/demo.js)
+section('Three random rooms (the "3 rooms" button)');
+{
+  // 200 different layouts, each checked like a room you built by hand.
+  const R = (() => { let s = 4242; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); })();
+  let overlap = 0, built = 0, sharedOk = 0, mirroredOk = 0, limitsOk = 0, apartOk = 0, skyOk = 0, windowed = 0, facing = 0, sizes = new Set();
+  const N = 200;
+  for (let n = 0; n < N; n++) {
+    const states = demoRooms(R);
+    const rooms = states.map((state, i) => ({ id: i + 1, state }));
+    for (let i = 0; i < 3; i++) for (let j = i + 1; j < 3; j++) if (clash(states[i].bounds, states[j].bounds)) overlap++;
+    if (states.every((s) => s.ceilingLocked && WALLS.every((id) => s.walls[id].locked))) built++;
+    const shared = sharedWalls(states[0], rooms.slice(1));
+    if (shared.east.length === 1 && shared.south.length === 1) sharedOk++;
+    let mirrored = 0;
+    for (const [id, list] of Object.entries(shared)) {
+      for (const { id: other, wall } of list) {
+        const mine = states[0].walls[id].openings.filter((o) => o.type === 'doorway');
+        const theirs = rooms.find((r) => r.id === other).state.walls[wall].openings.filter((o) => o.type === 'doorway');
+        if (mine.some((o) => theirs.some((t) => Math.abs(t.a0 - o.a0) < 1e-9 && Math.abs(t.a1 - o.a1) < 1e-9 && isPassable(o)))) mirrored++;
+      }
+    }
+    if (mirrored === 2) mirroredOk++;
+    let lim = true, apart = true, sky = true;
+    for (const s of states) {
+      sizes.add(`${(s.bounds.x1 - s.bounds.x0).toFixed(2)}x${(s.bounds.z1 - s.bounds.z0).toFixed(2)}x${s.height.toFixed(2)}`);
+      const W = s.bounds.x1 - s.bounds.x0, D = s.bounds.z1 - s.bounds.z0;
+      if (W < LIMITS.dimMin || W > LIMITS.dimMax || D < LIMITS.dimMin || D > LIMITS.dimMax || s.height < LIMITS.hMin - 1e-9 || s.height > LIMITS.hMax + 1e-9) lim = false;
+      for (const id of WALLS) {
+        const f = wallFrame(s, id);
+        const uv = s.walls[id].openings.map((o) => openingUV(f, o)).sort((p, q) => p[0] - q[0]);
+        for (const [u0, v0, u1, v1] of uv) {
+          if (u0 < LIMITS.corner - 1e-6 || u1 > f.length - LIMITS.corner + 1e-6 || v1 > s.height - LIMITS.headGap + 1e-6 || v0 < 0 || v1 - v0 < LIMITS.minWin - 1e-6 || u1 - u0 < 0.3) lim = false;
+        }
+        for (let k = 1; k < uv.length; k++) if (uv[k][0] < uv[k - 1][2] + LIMITS.gap - 1e-6) apart = false;
+      }
+      const sk = s.ceiling.openings;
+      if (sk.length > 2) sky = false;
+      for (const o of sk) if (o.x0 < s.bounds.x0 + 0.3 || o.x1 > s.bounds.x1 - 0.3 || o.z0 < s.bounds.z0 + 0.3 || o.z1 > s.bounds.z1 - 0.3) sky = false;
+      if (WALLS.some((id) => s.walls[id].openings.some((o) => o.type === 'window'))) windowed++;
+      // No window looks straight at another room: the 2 m behind it are outside.
+      for (const id of WALLS) {
+        const f = wallFrame(s, id);
+        for (const o of s.walls[id].openings) {
+          if (o.type !== 'window') continue;
+          const [u0, , u1] = openingUV(f, o);
+          const pts = [[u0, 0], [u1, 0], [u0, 2], [u1, 2]].map(([u, d]) => [f.origin[0] + f.u[0] * u - f.normal[0] * d, f.origin[2] + f.u[2] * u - f.normal[2] * d]);
+          const box = { x0: Math.min(...pts.map((q) => q[0])), x1: Math.max(...pts.map((q) => q[0])), z0: Math.min(...pts.map((q) => q[1])), z1: Math.max(...pts.map((q) => q[1])) };
+          if (states.some((other) => other !== s && box.x1 > other.bounds.x0 + 1e-6 && box.x0 < other.bounds.x1 - 1e-6 && box.z1 > other.bounds.z0 + 1e-6 && box.z0 < other.bounds.z1 - 1e-6)) facing++;
+        }
+      }
+    }
+    if (lim) limitsOk++;
+    if (apart) apartOk++;
+    if (sky) skyOk++;
+  }
+  ok(overlap === 0, `${N} random layouts: rooms never overlap (shared walls one wall thickness apart)`);
+  ok(built === N, 'every wall and ceiling is built, every time');
+  ok(sharedOk === N && mirroredOk === N, `the first room always shares a wall with each of the others, with a walkable doorway on both sides (${mirroredOk} / ${N})`);
+  ok(limitsOk === N, `every room and opening stays within the app's limits (sizes, corners, ceiling gap) (${limitsOk} / ${N})`);
+  ok(apartOk === N, `openings on a wall keep their gap (${apartOk} / ${N})`);
+  ok(skyOk === N, `at most two skylights, clear of the walls (${skyOk} / ${N})`);
+  ok(windowed === N * 3, 'every room has at least one window');
+  ok(facing === 0, `no window opens onto another room behind it (${facing} found)`);
+  ok(sizes.size > N * 2.5, `the rooms really are different (${sizes.size} different room sizes in ${N * 3} rooms)`);
+  // Loaded into a world: three kept rooms, the first one active.
+  const d = new Design();
+  const w = new World(d);
+  w.load(demoRooms(R));
+  ok(w.rooms.length === 3 && w.rooms.every((r) => w.isKept(r)) && d.state === w.rooms[0].state, 'loaded into the world: three kept rooms, standing in the first');
+}
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

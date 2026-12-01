@@ -142,6 +142,8 @@ export class Design {
       },
       state: withoutEnv(this.state),
       history: this.history,
+      // The parametric systems in the openings (src/openings), if on: visual only.
+      openingSystems: this.openingSystems?.() ?? null,
     };
   }
 

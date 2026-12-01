@@ -86,6 +86,24 @@ export class World {
     return q;
   }
 
+  /**
+   * Replace the whole world with these room states (generate/demo.js): every
+   * one kept (as if you had shaped it), the first one active. Rooms must not
+   * overlap; shared walls already carry their doorways on both sides.
+   */
+  load(states) {
+    const recs = states.map((s) => ({ id: this.nextId++, state: s, undoStack: [{ state: s, entry: null }], history: [], ref: null }));
+    for (const r of recs) r.state.env = envFor(r.state, recs.filter((o) => o !== r));
+    this.rooms = recs;
+    const first = recs[0];
+    this.design.swap(first); // the old rooms are gone
+    this.activeId = first.id;
+    this.recall = false;
+    this.ghosts = { key: '', p: null, list: [] };
+    this.#bump();
+    this.onSwitch?.(first, { spawned: false, from: first, dropped: false });
+  }
+
   /** The design changed under you: if you are now outside the room, glide back in. */
   checkInside(p) {
     if (!inside(this.design.state, p, 0)) this.recall = true;

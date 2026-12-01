@@ -44,7 +44,7 @@ export class PointerInput extends EventTarget {
         this.my = (e.clientY - r.top) / r.height;
         this.lastMouseAt = performance.now();
         this.mouseInside = true;
-        this.overUI = !!(e.target instanceof Element && e.target.closest('button, #intro'));
+        this.overUI = !!(e.target instanceof Element && e.target.closest('button, #intro, .style-card'));
       }
     });
     document.documentElement.addEventListener('mouseleave', () => (this.mouseInside = false));

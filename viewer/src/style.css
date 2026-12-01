@@ -190,3 +190,52 @@ html, body {
 #intro:hover .enter, .enter:focus-visible { --lw: var(--line-emphasis); }
 .enter:focus-visible { outline: none; }
 #intro.is-leaving .enter { opacity: 0; transform: scale(1.03); filter: blur(4px); }
+
+/* ------------------------------------------------------- style card */
+/* Top left: transform the whole space into one of the reference styles. */
+.style-card {
+  position: absolute; top: 20px; left: 20px; width: 252px;
+  padding: 12px; display: grid; gap: 10px;
+  background: rgba(14, 14, 18, 0.2);
+}
+.style-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 2px; }
+.style-head .dim { font-size: var(--fs-s); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pill {
+  --lw: var(--line-hair);
+  font: inherit; font-size: var(--fs-m); font-weight: var(--w-medium); color: var(--text);
+  background: transparent; border: var(--lw) solid rgba(255, 255, 255, 0.85); border-radius: 999px;
+  padding: 6px 12px; cursor: pointer; text-shadow: var(--bloom-text);
+  transition: background 0.2s var(--ease), border-color 0.2s var(--ease);
+}
+.pill:hover { background: rgba(255, 255, 255, 0.16); border-color: #fff; }
+.pill[aria-pressed='true'] { background: rgba(255, 255, 255, 0.92); color: #1c1c1e; text-shadow: none; }
+.pill-main { --lw: var(--line-regular); padding: 8px 12px; }
+.pill-s { font-size: var(--fs-s); padding: 4px 8px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
+.style-after { display: grid; gap: 8px; padding-top: 2px; border-top: var(--line-hair) solid rgba(255, 255, 255, 0.35); }
+.style-after[hidden] { display: none; }
+.style-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 8px; }
+.seg { display: grid; grid-template-columns: 1fr 1fr; border: var(--line-hair) solid rgba(255, 255, 255, 0.85); border-radius: 999px; overflow: hidden; transition: opacity 0.2s var(--ease); }
+.seg button { font: inherit; font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text); background: transparent; border: 0; padding: 5px 8px; cursor: pointer; text-shadow: var(--bloom-text); }
+.seg button + button { border-left: var(--line-hair) solid rgba(255, 255, 255, 0.85); }
+.seg button[aria-pressed='true'] { background: rgba(255, 255, 255, 0.92); color: #1c1c1e; text-shadow: none; }
+.seg.is-off { opacity: 0.5; }
+.style-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 2px; }
+.style-hint { font-size: var(--fs-s); }
+.link { font: inherit; font-size: var(--fs-s); color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-shadow: var(--bloom-text); }
+.pill-xs { font-size: var(--fs-s); padding: 2px 9px; margin-left: auto; }
+.style-head { gap: 8px; align-items: center; }
+.room-btns { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-left: auto; flex: none; }
+.room-btns .pill-xs { white-space: nowrap; }
+
+/* Genes: each a track from one quality to its opposite; the dot moves with every generation, a ghost marks the last. */
+.genes { display: grid; gap: 7px; padding: 4px 2px 2px; }
+.genes[hidden] { display: none; }
+.gene { display: grid; grid-template-columns: 70px 1fr 70px; align-items: center; gap: 8px; font-size: var(--fs-s); text-shadow: var(--bloom-text); }
+.gene .g-hi { text-align: right; }
+.g-track { position: relative; height: 1px; background: rgba(255, 255, 255, 0.55); }
+.g-dot, .g-prev { position: absolute; top: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); transition: left 1.6s var(--ease); }
+.g-dot { background: #fff; box-shadow: 0 0 6px rgba(255, 255, 255, 0.6); }
+.g-prev { border: var(--line-hair) solid rgba(255, 255, 255, 0.7); background: transparent; }
+#gen-live[aria-pressed='true']::after { content: ' · on'; }
+.gen-system { font-size: var(--fs-s); padding: 0 2px; min-height: 1em; }

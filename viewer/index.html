@@ -62,6 +62,29 @@
         </div>
       </aside>
 
+      <!-- top left: parametric systems in the openings (src/openings): every 3 steps they evolve -->
+      <aside class="card glass is-visible style-card" id="style-card" aria-label="Openings">
+        <div class="style-head">
+          <span class="eyebrow">Openings</span>
+          <span class="dim" id="gen-now"></span>
+          <span class="room-btns">
+            <button class="pill pill-xs" id="demo-rooms" title="Three new connected rooms, different every time: random sizes, heights, windows and skylights, every wall and ceiling built">3 rooms</button>
+            <button class="pill pill-xs" id="saved-rooms" title="The three preset rooms: the same sizes, doorways, windows and skylights every time">3 rooms preset</button>
+          </span>
+        </div>
+        <button class="pill pill-main" id="gen-live" aria-pressed="false">Transform</button>
+        <div class="style-row">
+          <button class="pill" id="gen-back">Back</button>
+          <button class="pill" id="gen-next">Next</button>
+        </div>
+        <div class="dim gen-system" id="gen-system"></div>
+        <div class="genes" id="genes" hidden></div>
+        <div class="style-foot">
+          <span class="dim style-hint" id="gen-hint"></span>
+          <button class="link" id="gen-off">Plain openings</button>
+        </div>
+      </aside>
+
       <div class="toast glass" id="toast"></div>
     </div>
 
