@@ -12,8 +12,8 @@ import { DiffOverlay } from './diffOverlay.js';
  * every frame of a search playback).
  *
  * Each surface keeps the same mesh and the same `userData.surface` object for
- * its whole life (only their contents change), so the laser and the sketch
- * tool can hold on to them. Surface frames match the exchange convention:
+ * its whole life (only their contents change), so the laser and the edge
+ * editor can hold on to them. Surface frames match the exchange convention:
  *   origin = corner where u = v = 0, u = left -> right from inside,
  *   v = up (walls) / towards north (floor, ceiling), u x v = inward normal.
  * The inner faces sit exactly on the room bounds; built walls are WALL_T
@@ -95,8 +95,11 @@ function quad(pts, toward, open) {
   return { pts, n, open };
 }
 
-/** The splayed tunnel of every opening on face f (+ glass at the outside). */
-function revealQuads(state, f, list, quads, glass) {
+/**
+ * The splayed tunnel of every opening on face f. Openings are plain holes
+ * (subtractions) for now: no glass, frames or doors; that specificity comes later.
+ */
+function revealQuads(state, f, list, quads) {
   for (const { ap, i } of list) {
     const [a0, a1, b0, b1] = ap.inner, [A0, A1, B0, B1] = ap.outer, T = ap.T;
     const P = (a, b, o) => faceToWorld(state, f, a, b, o);
@@ -106,21 +109,7 @@ function revealQuads(state, f, list, quads, glass) {
     quads.push(quad([P(a1, b0, 0), P(a1, b1, 0), P(A1, B1, T), P(A1, B0, T)], axis, k));
     if (f === 4 || b0 > 0.02) quads.push(quad([P(a0, b0, 0), P(a1, b0, 0), P(A1, B0, T), P(A0, B0, T)], axis, k));
     quads.push(quad([P(a0, b1, 0), P(a1, b1, 0), P(A1, B1, T), P(A0, B1, T)], axis, k));
-    if (ap.type !== 'door') {
-      const o = T - 0.04;
-      glass.push(P(A0, B0, o), P(A1, B0, o), P(A1, B1, o), P(A0, B1, o));
-    }
   }
-}
-
-function glassGeometry(pts) {
-  const g = new THREE.BufferGeometry();
-  g.setFromPoints(pts);
-  const idx = [];
-  for (let b = 0; b < pts.length; b += 4) idx.push(b, b + 1, b + 2, b, b + 2, b + 3);
-  g.setIndex(idx);
-  g.computeBoundingSphere();
-  return g;
 }
 
 /** Split a wall rectangle into cells around its openings (robust, no triangulator). */
@@ -212,19 +201,15 @@ export class RoomView {
       );
       edges.renderOrder = 3;
       this.group.add(mesh, edges);
-      let glass = null, reveal = null, revealMat = null;
+      let reveal = null, revealMat = null;
       if (kind !== 'floor') {
-        glass = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.MeshBasicMaterial({
-          color: '#dde7ec', transparent: true, opacity: 0, depthWrite: false, side: THREE.DoubleSide,
-        }));
-        glass.renderOrder = 1;
         revealMat = createSurfaceMaterial({ color: ALBEDO.reveal, kind: 'reveal', transparent: true });
         reveal = new THREE.Mesh(new THREE.BufferGeometry(), revealMat);
         reveal.name = `${id}-reveals`;
-        this.group.add(glass, reveal);
+        this.group.add(reveal);
       }
       const ghost = kind === 'floor' ? 0 : 1;
-      this.items[id] = { mesh, mat, edges, glass, reveal, revealMat, kind, face, ghost, ghostTarget: ghost };
+      this.items[id] = { mesh, mat, edges, reveal, revealMat, kind, face, ghost, ghostTarget: ghost };
       this.surfaces.push(mesh);
     }
 
@@ -288,10 +273,10 @@ export class RoomView {
       it.edges.geometry.dispose();
       it.edges.geometry = lineGeometry(pts);
 
-      // Thickness: splayed reveals, glass at the outside, and (seen through
+      // Thickness: splayed reveals (the openings are plain holes), and (seen through
       // a ghost neighbour or ceiling) the wall's ends and top.
-      const quads = [], glass = [];
-      revealQuads(state, f, onFace(f), quads, glass);
+      const quads = [];
+      revealQuads(state, f, onFace(f), quads);
       const T = WALL_T;
       const [s0, s1] = f === 1 || f === 3 ? [z0, z1] : [x0, x1];
       const Q = (a, b, d) => faceToWorld(state, f, a, b, d);
@@ -301,8 +286,6 @@ export class RoomView {
       quads.push(quad([Q(s0 - T, H, 0), Q(s1 + T, H, 0), Q(s1 + T, H, T), Q(s0 - T, H, T)], Q((s0 + s1) / 2, H + 1, T / 2), -1));
       it.reveal.geometry.dispose();
       it.reveal.geometry = quadsGeometry(quads);
-      it.glass.geometry.dispose();
-      it.glass.geometry = glassGeometry(glass);
       it.locked = state.walls[id].locked;
       it.ghostTarget = id === this.focusId ? FOCUS_GHOST : it.locked ? 0 : 1;
     });
@@ -332,12 +315,10 @@ export class RoomView {
       }
       ceil.edges.geometry.dispose();
       ceil.edges.geometry = lineGeometry(pts);
-      const quads = [], glass = [];
-      revealQuads(state, 4, sky, quads, glass);
+      const quads = [];
+      revealQuads(state, 4, sky, quads);
       ceil.reveal.geometry.dispose();
       ceil.reveal.geometry = quadsGeometry(quads);
-      ceil.glass.geometry.dispose();
-      ceil.glass.geometry = glassGeometry(glass);
     }
     ceil.locked = state.ceilingLocked;
     ceil.ghostTarget = this.focusId === 'ceiling' ? FOCUS_GHOST : state.ceilingLocked ? 0 : 1;
@@ -427,7 +408,6 @@ export class RoomView {
       // Ghosts: crisp blueprint hairlines. Built: the reveals draw the openings.
       it.edges.material.opacity = it.kind === 'floor' ? 0 : 0.06 + 0.38 * g;
       it.edges.material.color.lerpColors(EDGE_BUILT, EDGE_GHOST, Math.min(1, g * 1.6));
-      if (it.glass) it.glass.material.opacity = 0.16 * (1 - g);
       if (it.reveal) {
         it.revealMat.userData.local.uGhost.value = g;
         it.revealMat.depthWrite = g < 0.5;

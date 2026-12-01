@@ -5,8 +5,21 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
 import { LINE, GLOW } from './ui/lines.js';
 
 /**
- * Where you are facing: a small outlined 3D arrow in the feel dial's hollow
- * that aims at the exact point in the room at the centre of the screen.
+ * Where you are facing: a small outlined 3D arrow in the feel dial's hollow,
+ * a compass for your gaze inside the room.
+ *
+ *   looking level   it points forward, into the room (in perspective its tip
+ *                   heads for the centre of the screen, where you look)
+ *   tilting up      it tilts up with you, and stands straight up while the
+ *                   dial targets the ceiling (same thresholds as feel.js)
+ *   tilting down    it dips forward-down (never past side-on to the eye, so it
+ *                   never turns end-on or flips to point back up)
+ *   turning         it leans a little into the turn, then settles forward
+ *
+ * It is built from the camera's pitch and turn rate, not by aiming at the
+ * raycast point: that point always lies on the centre ray, so from a dial
+ * fixed low on screen the old aim pointed up-into-the-screen whatever you did
+ * (looking at the floor tilted it *up*, like looking at the ceiling).
  *
  * Drawn like a technical sketch: only the visible edges of an extruded arrow
  * (front face + the sides that show its thickness), pure white hairlines with
@@ -19,8 +32,23 @@ import { LINE, GLOW } from './ui/lines.js';
  * anyone who wants the centre point); no per-frame allocations.
  */
 
-const FAR = 14; // m, when the centre of the screen looks out at nothing
 const ORDER = { fill: 46, halo: 47, line: 48 }; // over the dial (41..44)
+
+// ------------------------------------------------------------ gaze -> arrow
+// The arrow's elevation in the camera's frame (rad, + = up the screen). 0 is
+// straight into the screen: its tip heads for the screen centre.
+const DEG = Math.PI / 180;
+const UP_GAIN = 2.2; // tilting up reads stronger than the head's own pitch...
+const UP_MAX = 50 * DEG; // ...until the dial switches to the ceiling
+const UP_CEIL = 88 * DEG; // the ceiling: straight up (a hair back, so its depth still shows)
+const DOWN_MAX = 15 * DEG; // dipping down, kept well clear of the line of sight
+const LIFT = 0.05; // panel m in front of the hollow's centre, toward the eye
+const DOWN_SOFT = 30 * DEG; // head pitch over which the dip eases in
+// Mirrors LOOK_UP in feel.js: forward y above 0.35 targets the ceiling, below 0.25 leaves it.
+const LOOK_UP = { enter: 0.35, leave: 0.25 };
+const LEAD = 0.12; // s of turn the arrow leans into (heading)
+const LEAD_MAX = 26 * DEG;
+const EASE = 9; // 1/s, the arrow's own easing
 
 // ------------------------------------------------------------ arrow
 // Profile in the XY plane, +Y = forward (like the reference: a head with
@@ -51,7 +79,6 @@ export class FacingPointer {
     this.surfaces = surfaces;
     this.raycaster = new THREE.Raycaster();
     this.hits = [];
-    this.depth = -1;
     this.normal = new THREE.Vector3();
     this.info = { point: new THREE.Vector3(), normal: this.normal, surface: null, distance: 0 };
     this.hit = null; // what is at the centre of the screen (this.info, reused) or null
@@ -93,13 +120,19 @@ export class FacingPointer {
 
     // Scratch objects, reused every frame.
     this.ndc = new THREE.Vector2(0, 0);
-    this.target = new THREE.Vector3();
-    this.local = new THREE.Vector3();
+    this.fwd = new THREE.Vector3();
+    this.dir = new THREE.Vector3();
     this.toCam = new THREE.Vector3();
     this.ax = new THREE.Vector3();
     this.ay = new THREE.Vector3();
     this.az = new THREE.Vector3();
     this.basis = new THREE.Matrix4();
+    this.inv = new THREE.Quaternion();
+    // Gaze state: the eased elevation and lean the arrow shows.
+    this.lookingUp = false;
+    this.elev = null;
+    this.lean = 0;
+    this.lastHeading = null;
   }
 
   /** Call after the camera and the panel have been updated this frame. */
@@ -110,12 +143,6 @@ export class FacingPointer {
     this.hits.length = 0;
     this.raycaster.intersectObjects(this.surfaces, false, this.hits);
     const h = this.hits[0];
-    const goal = h ? h.distance : FAR;
-    // Ease the depth only across jumps (a corner, a window): every depth along
-    // the centre ray still lands on the centre of the screen.
-    this.depth = this.depth < 0 ? goal : this.depth + (goal - this.depth) * (1 - Math.exp(-dt * 22));
-    const ray = this.raycaster.ray;
-    this.target.copy(ray.origin).addScaledVector(ray.direction, this.depth);
     if (h) {
       const s = h.object.userData.surface;
       this.normal.copy(s ? s.normal : h.face.normal);
@@ -125,15 +152,49 @@ export class FacingPointer {
       this.hit = this.info;
     } else this.hit = null;
 
-    // Aim the arrow (in the dial's swaying frame) at the target, its top
-    // turned toward the eye so its outline reads.
+    // Gaze, from the camera's forward vector (world): pitch and heading.
+    const f = cam.getWorldDirection(this.fwd);
+    const y = THREE.MathUtils.clamp(f.y, -1, 1);
+    const pitch = Math.asin(y);
+    const heading = Math.atan2(-f.x, -f.z);
+    this.lookingUp = y > (this.lookingUp ? LOOK_UP.leave : LOOK_UP.enter);
+
+    // Elevation shown: up with gain, straight up on the ceiling; down eased
+    // toward a limit that stays clear of the eye's line of sight.
+    const goalElev = this.lookingUp ? UP_CEIL
+      : pitch >= 0 ? Math.min(UP_MAX, pitch * UP_GAIN)
+      : -DOWN_MAX * Math.tanh(-pitch / DOWN_SOFT);
+    // Heading: lean into the turn (turn rate x LEAD), settle when still.
+    let rate = 0;
+    if (this.lastHeading !== null && dt > 0) {
+      rate = Math.atan2(Math.sin(heading - this.lastHeading), Math.cos(heading - this.lastHeading)) / dt;
+    }
+    this.lastHeading = heading;
+    const goalLean = THREE.MathUtils.clamp(rate * LEAD, -LEAD_MAX, LEAD_MAX);
+    const k = 1 - Math.exp(-dt * EASE);
+    if (this.elev === null) this.elev = goalElev;
+    this.elev += (goalElev - this.elev) * k;
+    this.lean += (goalLean - this.lean) * k;
+
+    // The direction in the camera's frame (lean > 0 = turning left), then
+    // into the dial's swaying frame, so the arrow holds still as the dial sways.
+    const ce = Math.cos(this.elev);
+    this.dir.set(-Math.sin(this.lean) * ce, Math.sin(this.elev), -Math.cos(this.lean) * ce);
     const g = this.panel.dialGroup;
     const a = this.arrow;
-    this.local.copy(this.target);
-    g.worldToLocal(this.local).sub(a.position);
-    this.ay.copy(this.local).normalize();
+    this.dir.applyQuaternion(this.inv.copy(g.quaternion).invert());
+    this.ay.copy(this.dir).normalize();
+
+    // Float it in front of the hollow along the line to the eye, so it sits
+    // dead centre on screen (straight out along z, perspective pushed it low).
     this.toCam.setFromMatrixPosition(cam.matrixWorld);
-    g.worldToLocal(this.toCam).sub(a.position);
+    g.worldToLocal(this.toCam);
+    a.position.copy(this.toCam).normalize().multiplyScalar(LIFT);
+    this.toCam.sub(a.position);
+
+    // Roll: its top turned toward the eye so the outline always reads. The
+    // eye is never along the arrow (elevation stays above the line of sight),
+    // so this frame is stable; the fallback is only a guard.
     this.ax.crossVectors(this.ay, this.toCam);
     if (this.ax.lengthSq() < 1e-10) this.ax.set(1, 0, 0);
     this.ax.normalize();

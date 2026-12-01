@@ -9,6 +9,8 @@ import { CELLS, cellTitle, targetsFor } from '../src/generate/targets.js';
 import { viewFactorV, viewFactorSkyV, feelField, feelReference, leaning, ghostReach, amountAt, amountRadius, clampAmount, DIAL_R } from '../src/generate/feelField.js';
 import { openingRects } from '../src/generate/model.js';
 import { morph, ease } from '../src/generate/tween.js';
+import { listEdges, edgeKey, edgeValue, edgeRange, snapEdge, applyEdge, INCH, OPENING } from '../src/generate/edit.js';
+import { wallMoveRange, skylightsOf } from '../src/generate/model.js';
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -570,6 +572,112 @@ section('Wall searches keep skylights fixed and respect them');
   const mid = morph(two, one)(0.5).walls.north.openings;
   ok(mid.length === 2 && mid.some((o) => Math.abs(o.a0 - -1.9) < 1e-9) && mid.some((o) => Math.abs(o.a1 - o.a0 - 0.5) < 1e-9),
     'openings are matched by position: the near one moves, the new one grows from its centre');
+}
+
+// ------------------------------------------------------------ edge editing
+section('Edge editing: ranges, snapping, constraints (generate/edit.js)');
+{
+  const st = createState();
+  st.walls.north.openings.push({ a0: -1.5, a1: 0.3, v0: 0.9, v1: 2.4, type: 'window' }, { a0: 1.0, a1: 2.2, v0: 1.0, v1: 2.2, type: 'window' });
+  st.walls.west.openings.push({ a0: -1, a1: -0.1, v0: 0, v1: 2.1, type: 'doorway' });
+  st.walls.east.openings.push({ a0: -2.5, a1: -1.5, v0: 1, v1: 2, type: 'window' });
+  st.ceiling = { openings: [{ x0: -0.6, x1: 0.6, z0: -2.4, z1: -0.6, type: 'skylight' }, { x0: 1.5, x1: 2.7, z0: -1.5, z1: -0.3, type: 'skylight' }] };
+  ok(validRoom(st).length === 0, 'the edit fixture is a valid room');
+
+  // Everything a hand edit must keep (on top of validRoom).
+  const editProblems = (s, buildable) => {
+    const p = validRoom(s);
+    const gap = LIMITS.gap - 1e-6; // existing openings may sit closer than the buildable pier: they stay legal
+    for (const id of WALLS) {
+      const f = wallFrame(s, id);
+      const uvs = s.walls[id].openings.map((o) => [...openingUV(f, o), o.type]).sort((a, b) => a[0] - b[0]);
+      for (const [u0, v0, u1, v1, type] of uvs) {
+        if (u0 < LIMITS.corner - 1e-6 || u1 > f.length - LIMITS.corner + 1e-6) p.push(`${id}: corner`);
+        if (v1 > s.height - LIMITS.headGap + 1e-6) p.push(`${id}: head`);
+        if (v0 < -1e-9) p.push(`${id}: sill`);
+        if (v1 - v0 < LIMITS.minWin - 1e-6) p.push(`${id}: too short`);
+        if (u1 - u0 < OPENING.minWidth - 1e-6) p.push(`${id}: too narrow`);
+        if (type === 'window' && u1 - u0 > OPENING.maxWidth + 1e-6) p.push(`${id}: too wide`);
+      }
+      for (let i = 1; i < uvs.length; i++) if (uvs[i][0] - uvs[i - 1][2] < gap) p.push(`${id}: gap`);
+    }
+    if (s.height < LIMITS.hMin - 1e-6 || s.height > LIMITS.hMax + 1e-6) p.push('height');
+    if (skylightsOf(s).length !== 2) p.push('a skylight was dropped');
+    return p;
+  };
+
+  const edges = listEdges(st);
+  const nOpen = WALLS.reduce((n, id) => n + st.walls[id].openings.reduce((k, o) => k + (o.type === 'doorway' ? 3 : 4), 0), 0);
+  ok(edges.length === nOpen + 2 * WALLS.length + 4 * 2, `${edges.length} editable edges: every opening side (no doorway bottom), every skylight side, each wall's floor line and ceiling junction`);
+  ok(new Set(edges.map((e) => edgeKey(e.edge))).size === edges.length, 'every edge has a unique key');
+
+  let bad = 0, outside = 0, moved = 0, tries = 0, identity = 0;
+  for (const buildable of [false, true]) {
+    for (const it of edges) {
+      const e = it.edge;
+      const r = edgeRange(st, e, { buildable });
+      if (!(r.lo <= r.value + 1e-9 && r.value <= r.hi + 1e-9)) outside++;
+      if (JSON.stringify(applyEdge(st, e, edgeValue(st, e))) !== JSON.stringify(applyEdge(st, e, r.value))) identity++;
+      for (let i = 0; i < 60; i++) {
+        const raw = r.value + (rnd() - 0.5) * 8; // far beyond the range on purpose
+        const x = snapEdge(st, e, raw, { buildable });
+        tries++;
+        if (x < r.lo - 1e-9 || x > r.hi + 1e-9) { outside++; continue; }
+        const s2 = applyEdge(st, e, x);
+        if (editProblems(s2, buildable).length) bad++;
+        // The drawn edge moved exactly by the change in value, along its axis.
+        const it2 = listEdges(s2).find((q) => edgeKey(q.edge) === edgeKey(e));
+        const da = [0, 1, 2].reduce((acc, k) => acc + (it2.a[k] - it.a[k]) * it.axis[k], 0);
+        if (Math.abs(da - (x - r.value)) > 1e-9) moved++;
+      }
+    }
+  }
+  ok(outside === 0, 'every range holds the current value, and every snapped value stays in range');
+  ok(identity === 0, 'applying an edge at its own value changes nothing');
+  ok(bad === 0, `${tries} random drags (rules on and off): ${bad} broke a rule (corners, gaps, sill, head, sizes, room limits, skylights)`);
+  ok(moved === 0, 'each edge moves along its own axis by exactly the change in its value');
+
+  // Snapping: inches without the buildable rules, standard sizes with them.
+  const north0 = { kind: 'opening', wall: 'north', index: 0 };
+  const f = wallFrame(st, 'north');
+  const [u0, v0, u1] = openingUV(f, st.walls.north.openings[0]);
+  const inchOK = (m) => Math.abs(m / INCH - Math.round(m / INCH)) < 1e-6;
+  const xR = snapEdge(st, { ...north0, side: 'right' }, u1 + 0.1234);
+  ok(inchOK(xR - u0), `free: the width snaps to whole inches (${((xR - u0) / INCH).toFixed(3)} in)`);
+  ok(inchOK(snapEdge(st, { ...north0, side: 'sill' }, 0.777)), 'free: the sill snaps to whole inches');
+  ok(inchOK(snapEdge(st, { kind: 'wall', wall: 'south' }, 0.4321)), 'free: a wall moves by whole inches');
+  const wB = snapEdge(st, { ...north0, side: 'left' }, u0 - 0.31, { buildable: true });
+  ok(BUILD.widths.some((w) => Math.abs(u1 - wB - w) < 1e-9), `buildable: the width is a standard size (${(u1 - wB).toFixed(2)} m)`);
+  ok(BUILD.sills.includes(snapEdge(st, { ...north0, side: 'sill' }, 0.6, { buildable: true })), 'buildable: the sill is a standard sill');
+  ok(BUILD.heads.includes(snapEdge(st, { ...north0, side: 'head' }, 2.2, { buildable: true })), 'buildable: the head is a standard head');
+  const onGrid = (x, q) => Math.abs(x / q - Math.round(x / q)) < 1e-6;
+  ok(onGrid(snapEdge(st, { kind: 'wall', wall: 'east' }, 0.71, { buildable: true }), BUILD.module), 'buildable: a wall moves on the 15 cm module');
+  ok(onGrid(snapEdge(st, { kind: 'height', wall: 'north' }, 3.33, { buildable: true }), BUILD.ceilingGrid), 'buildable: the ceiling sits on its grid');
+  const sx = snapEdge(st, { kind: 'skylight', index: 0, side: 'x1' }, 1.0, { buildable: true });
+  ok(SKY.sizes.some((w) => Math.abs(sx - -0.6 - w) < 1e-9), `buildable: a skylight side is a standard size (${(sx + 0.6).toFixed(2)} m)`);
+
+  // Clamping at the obvious limits.
+  const nb = openingUV(f, st.walls.north.openings[1]);
+  const xGap = snapEdge(st, { ...north0, side: 'right' }, 99);
+  ok(xGap <= nb[0] - LIMITS.gap + 1e-9 && xGap > nb[0] - LIMITS.gap - INCH, 'a window stops LIMITS.gap short of the next one (to the inch)');
+  ok(Math.abs(snapEdge(st, { ...north0, side: 'right' }, 99, { buildable: true }) - u1) < BUILD.module + 1e-9 &&
+    snapEdge(st, { ...north0, side: 'right' }, 99, { buildable: true }) <= Math.max(u1, nb[0] - BUILD.pier) + 1e-9, '... BUILD.pier with the buildable rules (never past where it stands)');
+  ok(snapEdge(st, { ...north0, side: 'head' }, 99) <= st.height - LIMITS.headGap + 1e-9, 'a head stops LIMITS.headGap under the ceiling');
+  ok(snapEdge(st, { ...north0, side: 'sill' }, -5) === 0, 'a sill stops at the floor');
+  ok(Math.abs(snapEdge(st, { kind: 'height', wall: 'east' }, 0) - (2.4 + LIMITS.headGap)) < INCH, 'the ceiling stops LIMITS.headGap above the highest head');
+  const dN = snapEdge(st, { kind: 'wall', wall: 'north' }, -9);
+  ok(dN >= -0.2 - 1e-9 && dN < -0.2 + INCH, `the north wall stops 0.3 m short of the east window (${dN.toFixed(3)} m, at most 0.20 m in)`);
+  ok(Math.abs(snapEdge(st, { kind: 'wall', wall: 'west' }, 99) - (LIMITS.dimMax - 7.2)) < INCH, 'a wall stops at the largest room');
+  const sk = snapEdge(st, { kind: 'skylight', index: 0, side: 'x1' }, 9);
+  ok(sk <= 1.5 - SKY.gap + 1e-9 && sk > 1.5 - SKY.gap - INCH, `a skylight stops SKY.gap short of the one beside it (${sk.toFixed(3)})`);
+
+  // wallMoveRange is makeSpec's wall range without the per-step cap.
+  let agree = true;
+  for (const id of WALLS) {
+    const spec = makeSpec(st, id), r = wallMoveRange(st, id);
+    if (Math.abs(Math.max(r.dMin, -LIMITS.stepMax) - spec.dMin) > 1e-9 || Math.abs(Math.min(r.dMax, LIMITS.stepMax) - spec.dMax) > 1e-9) agree = false;
+  }
+  ok(agree, 'wallMoveRange agrees with the search (makeSpec) once capped by LIMITS.stepMax');
 }
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');

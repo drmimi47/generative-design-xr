@@ -6,11 +6,18 @@ import { LINE, LINE_GLSL, lineUniforms, bloomBlur, diffuseBlur, fatSegments, set
  * Before / after, drawn in the room so the change is obvious at a glance:
  *
  *   - the room as it was: a dashed wireframe box (old walls, old ceiling);
- *   - floor gained (tinted) and floor lost (hatched), with "+1.6 m · +9.6 m²";
- *   - ceiling raised / lowered: "Ceiling +0.3 m" at the old ceiling line;
- *   - new windows outlined, with their size; removed windows dashed;
- *   - new skylights outlined on the ceiling, with their size; removed ones
- *     dashed where they were.
+ *   - floor gained (tinted) and floor lost (hatched), dimensioned on two
+ *     sides (how far the wall moved, and along the wall) plus the area;
+ *   - ceiling raised / lowered: a vertical dimension from the old ceiling
+ *     line to the new one;
+ *   - new windows outlined and dimensioned on two sides (width and height);
+ *     removed windows dashed;
+ *   - new skylights outlined on the ceiling and dimensioned on two sides;
+ *     removed ones dashed where they were.
+ *
+ * Dimensions are drawn the way architects draw them: extension lines off the
+ * shape, a dimension line offset from it, 45° ticks at both ends, and the
+ * value (feet and inches) on the line.
  *
  * It compares whatever is on screen (search candidates, previews, the room
  * just built) against a base state. After a build it lingers a few seconds,
@@ -24,7 +31,6 @@ const ADD = '#ffffff';
 const LOSE = '#ffffff';
 const INK = '#ffffff';
 const LINGER = 4.5; // s after a build
-const LABEL_PX = 50; // label texture height on screen (the pill is 26 px, plus its bloom margin)
 const EPS = 0.02;
 
 /** A \ B for axis-aligned floor rectangles {x0, x1, z0, z1}. */
@@ -42,7 +48,18 @@ function minus(A, B) {
   return out;
 }
 
-const fmt = (x) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)}`;
+// ------------------------------------------------------------ imperial
+const M_PER_IN = 0.0254;
+/** 3.6 -> 11'-10"; 0.2 -> 8" (to the nearest inch). */
+export function feetInches(m) {
+  const total = Math.round(Math.abs(m) / M_PER_IN);
+  const ft = Math.floor(total / 12), inch = total % 12;
+  return ft ? `${ft}'-${inch}"` : `${inch}"`;
+}
+/** Signed, for changes: +6'-11", −2'-0". */
+export const signedFtIn = (m) => `${m > 0 ? '+' : m < 0 ? '−' : ''}${feetInches(m)}`;
+/** Square feet, signed, whole numbers: +163 ft². */
+const signedSqFt = (m2) => `${m2 > 0 ? '+' : m2 < 0 ? '−' : ''}${Math.round(Math.abs(m2) * 10.7639)} ft²`;
 
 /**
  * Small, precise label: pure white type in a pure white hairline pill (no
@@ -50,10 +67,11 @@ const fmt = (x) => `${x > 0 ? '+' : x < 0 ? '−' : ''}${Math.abs(x).toFixed(1)}
  * unoffset dark diffusion; a solid (gained) or dashed (lost) line sample.
  */
 const textures = new Map();
-function labelTexture(text, tone) {
+export function labelTexture(text, tone) {
   const key = `${tone}|${text}`;
   if (textures.has(key)) return textures.get(key);
-  const dpr = 2, m = 12 * dpr, h = 26 * dpr + 2 * m, padX = 10 * dpr, mark = 12 * dpr;
+  const dim = tone === 'dim'; // a dimension value: no line sample, compact
+  const dpr = 2, m = 12 * dpr, h = (dim ? 22 : 26) * dpr + 2 * m, padX = (dim ? 7 : 10) * dpr, mark = dim ? -7 * dpr : 12 * dpr;
   const c = document.createElement('canvas');
   const g = c.getContext('2d');
   const font = `500 ${12.5 * dpr}px "Helvetica Neue", Helvetica, Arimo, Arial, sans-serif`;
@@ -66,7 +84,7 @@ function labelTexture(text, tone) {
   g.roundRect(m, m, w - 2 * m, h - 2 * m, (h - 2 * m) / 2);
   g.fillStyle = 'rgba(14,14,18,0.14)';
   g.fill();
-  // dpr = canvas px per CSS px: the sprite is drawn at LABEL_PX CSS px tall.
+  // dpr = canvas px per CSS px: the sprite is drawn at h / dpr CSS px tall.
   const lw = LINE.regular * dpr; // the pill and its line sample: regular
   const draw = () => {
     g.beginPath();
@@ -74,14 +92,16 @@ function labelTexture(text, tone) {
     g.lineWidth = lw;
     g.strokeStyle = '#fff';
     g.stroke();
-    g.beginPath();
-    g.setLineDash(tone === 'lose' ? [3 * dpr, 2.5 * dpr] : []);
-    g.moveTo(m + padX, h / 2);
-    g.lineTo(m + padX + mark, h / 2);
-    g.lineWidth = lw;
-    g.strokeStyle = '#fff';
-    g.stroke();
-    g.setLineDash([]);
+    if (!dim) {
+      g.beginPath();
+      g.setLineDash(tone === 'lose' ? [3 * dpr, 2.5 * dpr] : []);
+      g.moveTo(m + padX, h / 2);
+      g.lineTo(m + padX + mark, h / 2);
+      g.lineWidth = lw;
+      g.strokeStyle = '#fff';
+      g.stroke();
+      g.setLineDash([]);
+    }
     g.font = font;
     g.fillStyle = '#fff';
     g.textBaseline = 'middle';
@@ -102,9 +122,36 @@ function labelTexture(text, tone) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.minFilter = THREE.LinearFilter;
   tex.generateMipmaps = false;
-  const out = { tex, aspect: w / h };
+  const out = { tex, aspect: w / h, px: h / dpr };
   textures.set(key, out);
   return out;
+}
+
+/**
+ * An architectural dimension from P0 to P1 (THREE.Vector3), drawn `off`
+ * metres away along the unit vector n (in the plane of the shape): extension
+ * lines (small gap at the shape, a little overshoot), the dimension line and
+ * 45° ticks, as flat segment positions for setSegments, plus `mid`, where the
+ * value goes. null when the span is too short to dimension. Shared with the
+ * live dimension of an edge being dragged (edgeEdit.js).
+ */
+export function dimensionSegments(P0, P1, n, off) {
+  const d = P1.clone().sub(P0);
+  if (d.length() < 0.05) return null;
+  d.normalize();
+  off = Math.max(0, off);
+  const Q0 = P0.clone().addScaledVector(n, off), Q1 = P1.clone().addScaledVector(n, off);
+  const pts = [];
+  const seg = (a, b) => pts.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  const GAP = 0.04, OVER = 0.06, TICK = 0.055, RUN = 0.05;
+  if (off > GAP + 0.01) {
+    seg(P0.clone().addScaledVector(n, GAP), Q0.clone().addScaledVector(n, OVER));
+    seg(P1.clone().addScaledVector(n, GAP), Q1.clone().addScaledVector(n, OVER));
+  }
+  seg(Q0.clone().addScaledVector(d, -RUN), Q1.clone().addScaledVector(d, RUN));
+  const t = d.clone().add(n).normalize().multiplyScalar(TICK);
+  for (const Q of [Q0, Q1]) seg(Q.clone().sub(t), Q.clone().add(t));
+  return { pts, mid: Q0.clone().add(Q1).multiplyScalar(0.5) };
 }
 
 const AREA_VERT = /* glsl */ `
@@ -211,22 +258,36 @@ export class DiffOverlay {
       this.group.add(m);
       this.parts.push({ obj: m, setAlpha: (a, t) => { mat.uniforms.uAlpha.value = a; mat.uniforms.uTime.value = t; } });
     };
-    const label = (text, at, tone = 'add') => {
-      const { tex, aspect } = labelTexture(text, tone);
+    const label = (text, at, tone = 'add', centred = false) => {
+      const { tex, aspect, px: texPx } = labelTexture(text, tone);
       const mat = new THREE.SpriteMaterial({ map: tex, sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true });
       const s = new THREE.Sprite(mat);
-      s.center.set(0.5, 0);
+      s.center.set(0.5, centred ? 0.5 : 0);
       s.position.copy(at);
       s.renderOrder = 30;
       s.onBeforeRender = (renderer, scene, cam) => {
         const px = renderer.domElement.clientHeight || window.innerHeight;
-        const h = (LABEL_PX * 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)) / px;
+        const h = (texPx * 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)) / px;
         s.scale.set(h * aspect, h, 1);
         s.updateMatrixWorld();
       };
       this.group.add(s);
       this.parts.push({ obj: s, setAlpha: (a) => { mat.opacity = a; } });
     };
+
+    /**
+     * An architectural dimension from P0 to P1 (THREE.Vector3), drawn `off`
+     * metres away along the unit vector n (in the plane of the shape):
+     * extension lines (small gap at the shape, a little overshoot), the
+     * dimension line, 45° ticks, and the value centred on the line.
+     */
+    const dimension = (P0, P1, n, off, text, faint = false) => {
+      const dim = dimensionSegments(P0, P1, n, off);
+      if (!dim) return;
+      ink(dim.pts, INK, faint ? 0.7 : 0.95, false);
+      label(text, dim.mid, 'dim', true);
+    };
+    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
 
     // 1. The room as it was: a dashed box.
     const { x0, x1, z0, z1 } = A.bounds;
@@ -242,29 +303,37 @@ export class DiffOverlay {
 
     // 2. Floor gained / lost, labelled once per change.
     const gained = minus(B.bounds, A.bounds), lost = minus(A.bounds, B.bounds);
-    for (const r of gained) {
-      area(r, ADD, false);
-      const w = r.x1 - r.x0, d = r.z1 - r.z0;
-      const along = Math.min(w, d); // the strip's thickness = how far the wall moved
-      label(`${fmt(along)} m · ${fmt(w * d)} m²`, new THREE.Vector3((r.x0 + r.x1) / 2, 0.05, (r.z0 + r.z1) / 2));
-      // Dimension line across the strip, at its middle.
+    // Two sides of each strip: across it (how far the wall moved, signed) and
+    // along it (the wall's length), both drawn towards the room centre so they
+    // never sit outside the walls; the area goes with the move.
+    const strip = (r, sign) => {
+      const y = 0.012, w = r.x1 - r.x0, d = r.z1 - r.z0;
       const cx = (r.x0 + r.x1) / 2, cz = (r.z0 + r.z1) / 2;
-      const y = 0.01;
-      if (w <= d) ink([r.x0, y, cz, r.x1, y, cz, r.x0, y, cz - 0.12, r.x0, y, cz + 0.12, r.x1, y, cz - 0.12, r.x1, y, cz + 0.12], ADD, 0.9, false);
-      else ink([cx, y, r.z0, cx, y, r.z1, cx - 0.12, y, r.z0, cx + 0.12, y, r.z0, cx - 0.12, y, r.z1, cx + 0.12, y, r.z1], ADD, 0.9, false);
-    }
-    for (const r of lost) {
-      area(r, LOSE, true);
-      const w = r.x1 - r.x0, d = r.z1 - r.z0;
-      label(`${fmt(-Math.min(w, d))} m · ${fmt(-w * d)} m²`, new THREE.Vector3((r.x0 + r.x1) / 2, 0.05, (r.z0 + r.z1) / 2), 'lose');
-    }
+      const sx = Math.sign((B.bounds.x0 + B.bounds.x1) / 2 - cx) || 1;
+      const sz = Math.sign((B.bounds.z0 + B.bounds.z1) / 2 - cz) || 1;
+      const ex = sx > 0 ? r.x0 : r.x1, ez = sz > 0 ? r.z0 : r.z1;
+      const area = signedSqFt(sign * w * d); // rides on the move's dimension, so labels never stack
+      const across = V3(ex, y, r.z0), acrossEnd = V3(ex, y, r.z1);
+      const along = V3(r.x0, y, ez), alongEnd = V3(r.x1, y, ez);
+      if (w >= d) {
+        // Thin in z: the wall moved along z.
+        dimension(across, acrossEnd, V3(sx, 0, 0), 0.35, `${signedFtIn(sign * d)} · ${area}`, sign < 0);
+        dimension(along, alongEnd, V3(0, 0, sz), Math.min(0.3, d * 0.5), feetInches(w), sign < 0);
+      } else {
+        dimension(along, alongEnd, V3(0, 0, sz), 0.35, `${signedFtIn(sign * w)} · ${area}`, sign < 0);
+        dimension(across, acrossEnd, V3(sx, 0, 0), Math.min(0.3, w * 0.5), feetInches(d), sign < 0);
+      }
+    };
+    for (const r of gained) { area(r, ADD, false); strip(r, 1); }
+    for (const r of lost) { area(r, LOSE, true); strip(r, -1); }
 
     // 3. Ceiling.
     const dh = B.height - A.height;
     if (Math.abs(dh) > EPS) {
       const b = B.bounds;
-      const mx = Math.max(b.x0, Math.min(b.x1, (x0 + x1) / 2));
-      label(`Ceiling ${dh > 0 ? '+' : '−'}${+Math.abs(dh).toFixed(2)} m`, new THREE.Vector3(mx, Math.max(A.height, B.height) + 0.05, b.z0 + 0.05), dh > 0 ? 'add' : 'lose');
+      // A vertical dimension from the old ceiling line to the new one, on the far wall.
+      const mx = Math.max(b.x0 + 0.5, Math.min(b.x1 - 0.5, (x0 + x1) / 2));
+      dimension(V3(mx, A.height, b.z0 + 0.02), V3(mx, B.height, b.z0 + 0.02), V3(1, 0, 0), 0, `Ceiling ${signedFtIn(dh)}`);
       // Old ceiling line on all four current walls.
       ink([b.x0, H, b.z0, b.x1, H, b.z0, b.x1, H, b.z0, b.x1, H, b.z1, b.x1, H, b.z1, b.x0, H, b.z1, b.x0, H, b.z1, b.x0, H, b.z0], dh > 0 ? ADD : LOSE, 0.8, true);
     }
@@ -281,7 +350,8 @@ export class DiffOverlay {
         const P = (u, v) => O.clone().addScaledVector(U, u).setY(v).toArray();
         return {
           pts: [...P(u0, v0), ...P(u1, v0), ...P(u1, v0), ...P(u1, v1), ...P(u1, v1), ...P(u0, v1), ...P(u0, v1), ...P(u0, v0)],
-          top: O.clone().addScaledVector(U, (u0 + u1) / 2).setY(v1 + 0.06),
+          at: (u, v) => O.clone().addScaledVector(U, u).setY(v),
+          U, u0, v0, u1, v1, len: f.length,
           w: u1 - u0, h: v1 - v0,
         };
       };
@@ -289,7 +359,17 @@ export class DiffOverlay {
         if (oldOps.some((p) => same(o, p))) continue;
         const r = rect(fb, o, 0.012);
         ink(r.pts, ADD, 0.95, false);
-        label(`${r.w.toFixed(1)} × ${r.h.toFixed(1)} m`, r.top);
+        // Width below the sill (above the head for a low sill or a doorway),
+        // height on whichever side has more wall.
+        const OFF = 0.25, up = V3(0, 1, 0);
+        const below = r.v0 >= OFF + 0.1;
+        const wy = below ? r.v0 : r.v1;
+        dimension(r.at(r.u0, wy), r.at(r.u1, wy), up.clone().multiplyScalar(below ? -1 : 1),
+          Math.min(OFF, below ? r.v0 - 0.05 : B.height - r.v1 - 0.05), feetInches(r.w));
+        const right = r.len - r.u1 >= r.u0;
+        const hu = right ? r.u1 : r.u0;
+        dimension(r.at(hu, r.v0), r.at(hu, r.v1), r.U.clone().multiplyScalar(right ? 1 : -1),
+          Math.min(OFF, (right ? r.len - r.u1 : r.u0) - 0.05), feetInches(r.h));
       }
       for (const p of oldOps) {
         if (newOps.some((o) => same(o, p))) continue;
@@ -310,9 +390,12 @@ export class DiffOverlay {
       if (oldSky.some((p) => sameSky(o, p))) continue;
       const y = B.height - 0.012;
       ink(skyRect(o, y), ADD, 0.95, false);
-      const a = o.x1 - o.x0, b = o.z1 - o.z0;
-      label(`Skylight ${Math.min(a, b).toFixed(1)} × ${Math.max(a, b).toFixed(1)} m`,
-        new THREE.Vector3((o.x0 + o.x1) / 2, B.height - 0.3, (o.z0 + o.z1) / 2));
+      // Two sides on the ceiling plane, each towards the room's roomier side.
+      const bb = B.bounds;
+      const sz = o.z0 - bb.z0 > bb.z1 - o.z1 ? -1 : 1, sx = o.x0 - bb.x0 > bb.x1 - o.x1 ? -1 : 1;
+      const ez = sz < 0 ? o.z0 : o.z1, ex = sx < 0 ? o.x0 : o.x1;
+      dimension(V3(o.x0, y, ez), V3(o.x1, y, ez), V3(0, 0, sz), 0.25, feetInches(o.x1 - o.x0));
+      dimension(V3(ex, y, o.z0), V3(ex, y, o.z1), V3(sx, 0, 0), 0.25, feetInches(o.z1 - o.z0));
     }
     for (const p of oldSky) {
       if (newSky.some((o) => sameSky(o, p))) continue;

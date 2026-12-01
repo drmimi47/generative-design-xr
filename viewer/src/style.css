@@ -106,7 +106,6 @@ html, body {
   background: rgba(14, 14, 18, 0.16); /* small chips sit over anything: a touch more */
 }
 .mono-chip { min-width: 112px; justify-content: center; }
-.mode-chip[data-mode='sketch'] { --lw: var(--line-emphasis); }
 .chip-dot { --lw: var(--line-hair); width: 7px; height: 7px; border-radius: 50%; border: var(--lw) solid #fff; flex: none; }
 [data-state='live'] > .chip-dot, [data-state='hand'] > .chip-dot { background: #fff; animation: breathe 2.4s ease-in-out infinite; }
 [data-state='starting'] > .chip-dot { animation: blink 1s steps(2) infinite; }
@@ -163,8 +162,6 @@ html, body {
   border: var(--lw) solid #fff; background: var(--whisper);
   text-shadow: var(--bloom-text); box-shadow: var(--bloom-line);
 }
-/* live size of the opening being drawn: the active one */
-.dim-label.is-size { --lw: var(--line-emphasis); font-size: var(--fs-m); padding: 3px 10px; }
 
 /* ------------------------------------------------------------- intro */
 /* The live room and HUD start blurred (and slightly zoomed) behind a single

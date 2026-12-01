@@ -90,12 +90,15 @@ export class Laser {
     this.pressAnim = 0;
     this.pulseT = 1;
     this.visibleAmt = 0;
-    // Set by the sketch tool / feel controller:
+    // Set by the feel controller (lockSurface: free for a tool that needs it):
     this.lockSurface = null; // slide along this surface's plane (clamped to it)
     this.extraTargets = [];  // in-world buttons (userData.option)
     this.exclusive = false;  // hit ONLY extraTargets (floating panels drawn on top)
     this.overlay = [];       // always tested first (the feel instrument's card)
     this.showLabel = true;
+    // --- edge editing (edgeEdit.js) ---
+    this.labelOverride = null; // text beside the ring instead of the surface readout ('' = none)
+    // --- end edge editing ---
     this.plane = new THREE.Plane();
 
     // Beam from the hand: one white hairline (regular while pressing).
@@ -243,7 +246,7 @@ export class Laser {
         this.ring.material.uniforms.uOpacity.value = this.visibleAmt;
       }
 
-      const text = `${this.hit.surface.label} · u ${this.hit.u.toFixed(2)} · v ${this.hit.v.toFixed(2)}`;
+      const text = this.labelOverride ?? `${this.hit.surface.label} · u ${this.hit.u.toFixed(2)} · v ${this.hit.v.toFixed(2)}`; // (edge editing: labelOverride)
       // Beside the ring, on whichever side has room.
       const left = pointer.x > 0.72;
       this.label.position.copy(point);

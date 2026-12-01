@@ -7,11 +7,12 @@ import { LINE_GLSL, lineUniforms } from './ui/lines.js';
  *
  * Angle = the feel plane of the pad (Brighter right, Roomier up, Dimmer left,
  * Cozier down, the mixes between). Radius = how strongly that feel is present.
- * A neutral room is a calm ring; every lean grows a thermal lobe.
+ * A neutral room is a calm, nearly colourless ring; every lean grows a lobe
+ * in that feel's own colour (FEEL_COLORS), as strong as the lean.
  *
  * Each layer is one contour (RES radii) in a row of a small data texture:
- *   0       live: what you feel from here (the thermal gradient, the one
- *           coloured thing in the UI)
+ *   0       live: what you feel from here (the gradient, the one coloured
+ *           thing in the UI: hue = which feel, saturation = how strong)
  *   1..4    echoes of the live contour a moment ago (kept, not drawn)
  *   5       ghost: where a hovered feel would take it (dashed)
  *   6..13   extra: the search population (petals) or the top 3 (white
@@ -28,6 +29,39 @@ export const KIND = { OFF: 0, ECHO: 1, GHOST: 2, PETAL: 3, OPTION: 4 };
 export const R_IN = DIAL_R.IN;
 export const R0 = DIAL_R.ZERO;
 export const RMAX = DIAL_R.MAX;
+
+/**
+ * The colour of each feel: the one coloured thing in the UI, and it means
+ * something. Hue = the direction's meaning, so a glance tells you which way
+ * the room leans right here:
+ *   Brighter  warm daylight gold     (sunlight on a wall)
+ *   Roomier   airy cyan              (open sky, air, distance)
+ *   Dimmer    deep blue-violet       (dusk, shade)
+ *   Cozier    terracotta / ember     (firelight, warm enclosure)
+ * Warm/cool runs along both axes' opposites, so opposite feels never share a
+ * hue; the four stay apart in lightness as well as hue (gold lightest, violet
+ * darkest), which keeps them distinct with red-green colour blindness
+ * (checked with Machado 2009 deuteranopia / protanopia: every pair keeps an
+ * OKLab difference of 0.19 or more). Diagonals blend their two neighbours in
+ * OKLab with the chroma held (gold + cyan = fresh green, cyan + violet =
+ * azure, violet + ember = orchid, ember + gold = amber): never brown or grey.
+ */
+export const FEEL_COLORS = { brighter: '#ffcc40', roomier: '#1fc0da', dimmer: '#6f5cff', cozier: '#f0603a' };
+
+/** sRGB hex -> OKLab (L, a, b). */
+function oklab(hex) {
+  const lin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+  const [r, g, b] = [1, 3, 5].map((i) => lin(parseInt(hex.slice(i, i + 2), 16) / 255));
+  const l = Math.cbrt(0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b);
+  const m = Math.cbrt(0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b);
+  const s = Math.cbrt(0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b);
+  return [
+    0.2104542553 * l + 0.793617785 * m - 0.0040720468 * s,
+    1.9779984951 * l - 2.428592205 * m + 0.4505937099 * s,
+    0.0259040371 * l + 0.7827717662 * m - 0.808675766 * s,
+  ];
+}
+const labGLSL = (hex) => `vec3(${oklab(hex).map((v) => v.toFixed(4)).join(', ')})`;
 
 const vert = /* glsl */ `
   varying vec2 vUv;
@@ -65,21 +99,71 @@ const frag = /* glsl */ `
   // Premultiplied "over".
   vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); }
 
-  // Thermal / spectral ramp: peach haze -> orange -> pink -> blue -> lilac -> yellow core.
-  vec4 thermal(float h) {
-    vec3 c0 = vec3(1.000, 0.878, 0.808);
-    vec3 c1 = vec3(1.000, 0.584, 0.345);
-    vec3 c2 = vec3(0.976, 0.627, 0.769);
-    vec3 c3 = vec3(0.373, 0.592, 1.000);
-    vec3 c4 = vec3(0.890, 0.784, 0.965);
-    vec3 c5 = vec3(1.000, 0.937, 0.502);
-    vec3 c = c0;
-    c = mix(c, c1, smoothstep(0.10, 0.32, h));
-    c = mix(c, c2, smoothstep(0.34, 0.50, h));
-    c = mix(c, c3, smoothstep(0.50, 0.66, h));
-    c = mix(c, c4, smoothstep(0.70, 0.84, h));
-    c = mix(c, c5, smoothstep(0.84, 0.98, h));
-    return vec4(c, smoothstep(0.015, 0.20, h) * 0.94);
+  // The feels' colours (FEEL_COLORS) in OKLab, at their angles on the dial.
+  const vec3 LAB_BRIGHT = ${labGLSL(FEEL_COLORS.brighter)}; // 0
+  const vec3 LAB_ROOMY = ${labGLSL(FEEL_COLORS.roomier)};   // pi / 2
+  const vec3 LAB_DIM = ${labGLSL(FEEL_COLORS.dimmer)};      // pi
+  const vec3 LAB_COZY = ${labGLSL(FEEL_COLORS.cozier)};     // 3 pi / 2
+
+  vec3 oklabToSrgb(vec3 c) {
+    float l = c.x + 0.3963377774 * c.y + 0.2158037573 * c.z;
+    float m = c.x - 0.1055613458 * c.y - 0.0638541728 * c.z;
+    float s = c.x - 0.0894841775 * c.y - 1.2914855480 * c.z;
+    l = l * l * l; m = m * m * m; s = s * s * s;
+    vec3 lin = vec3(
+      4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s,
+      -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s,
+      -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s);
+    lin = clamp(lin, 0.0, 1.0);
+    return mix(lin * 12.92, 1.055 * pow(lin, vec3(1.0 / 2.4)) - 0.055, step(0.0031308, lin));
+  }
+
+  // The meaning of a direction on the dial as a colour (OKLab): an axis holds
+  // its own hue across most of its sector; a diagonal is an even blend of its
+  // two neighbours (cos^2 weights sum to 1), its chroma held up so a blend
+  // never sags toward grey.
+  vec3 feelLab(float ang) {
+    float c = cos(ang), s = sin(ang);
+    float wB = max(c, 0.0) * max(c, 0.0), wD = max(-c, 0.0) * max(-c, 0.0);
+    float wR = max(s, 0.0) * max(s, 0.0), wC = max(-s, 0.0) * max(-s, 0.0);
+    vec3 lab = wB * LAB_BRIGHT + wR * LAB_ROOMY + wD * LAB_DIM + wC * LAB_COZY;
+    float chroma = wB * length(LAB_BRIGHT.yz) + wR * length(LAB_ROOMY.yz) + wD * length(LAB_DIM.yz) + wC * length(LAB_COZY.yz);
+    lab.yz *= mix(1.0, chroma / max(length(lab.yz), 1e-4), 0.7);
+    return lab;
+  }
+
+  // Which feel the live lobe under angle ang stands for: the reach-weighted
+  // direction of the contour nearby (+-45 deg), so a lobe is coloured by
+  // where it peaks, not smeared into its neighbours' hues by its own width
+  // (a pure "cozier" lobe stays ember to its flanks; a real "dimmer + cozier"
+  // lean, peaking on the diagonal, is orchid).
+  float leanAngle(float ang) {
+    vec2 d = vec2(cos(ang), sin(ang)) * 1e-4;
+    for (int k = -3; k <= 3; k++) {
+      float a = ang + float(k) * (PI / 12.0);
+      float r = reachAt(0.0, mod(a + TAU, TAU));
+      d += vec2(cos(a), sin(a)) * r * r * exp(-0.5 * float(k * k) / 4.0);
+    }
+    return atan(d.y, d.x);
+  }
+
+  // The live fill's colour at angle ang, heat h (0..1, the thermal height)
+  // and reach (how strongly that feel is present there, 0..1). Like a
+  // single-hue thermal image: a pale haze at the rim of a lobe, the feel's
+  // own colour through its body, a luminous core where it is strongest.
+  // Its strength sets the saturation: a balanced room is a calm, nearly
+  // colourless frost; a strong lean is a strong patch of its colour.
+  vec4 feelColor(float ang, float h, float reach) {
+    vec3 hue = feelLab(leanAngle(ang));
+    float strength = smoothstep(0.03, 0.34, reach);
+    float body = smoothstep(0.06, 0.5, h);
+    float k = strength * (0.45 + 0.55 * body);
+    vec3 lab = vec3(mix(0.95, hue.x, k), hue.yz * k);
+    float core = smoothstep(0.72, 1.0, h) * strength;
+    lab.x += 0.07 * core;
+    lab.yz *= 1.0 - 0.3 * core;
+    float a = smoothstep(0.015, 0.20, h) * mix(0.28, 0.94, smoothstep(0.0, 0.35, reach));
+    return vec4(oklabToSrgb(lab), a);
   }
 
   float angDist(float a, float b) { return abs(mod(a - b + PI, TAU) - PI); }
@@ -179,8 +263,8 @@ const frag = /* glsl */ `
       }
     }
 
-    // Live: the thermal field, lit like a soft surface (the heat is its
-    // height), which gives the lobes their depth.
+    // Live: the feel field, coloured by meaning (feelColor) and lit like a
+    // soft surface (the heat is its height), which gives the lobes depth.
     {
       float e = 0.012;
       float h = heatAt(p);
@@ -188,7 +272,7 @@ const frag = /* glsl */ `
       vec3 Ld = normalize(vec3(-0.45, 0.55, 0.7));
       float diff = clamp(dot(n, Ld), 0.0, 1.0);
       float spec = pow(max(dot(reflect(-Ld, n), vec3(0.0, 0.0, 1.0)), 0.0), 18.0);
-      vec4 tc = thermal(h);
+      vec4 tc = feelColor(ang, h, reachAt(0.0, ang));
       tc.rgb = min(vec3(1.0), tc.rgb * (0.8 + 0.26 * diff) + spec * 0.28 * smoothstep(0.1, 0.5, h));
       acc = over(acc, tc.rgb, tc.a * uAlpha[0]);
     }

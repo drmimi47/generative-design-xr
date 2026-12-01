@@ -14,7 +14,7 @@ import { HandLink } from './handLink.js';
 import { PointerInput } from './pointer.js';
 import { Laser } from './laser.js';
 import { Selection } from './selection.js';
-import { OpeningTool } from './opening.js';
+import { EdgeEditor } from './edgeEdit.js';
 import { Hud } from './hud.js';
 import { Design } from './design.js';
 import { FeelPanel } from './feelPanel.js';
@@ -100,21 +100,19 @@ const hud = new Hud(link, pointer);
 const panel = new FeelPanel(camera);
 const feel = new FeelController({ laser, room, design, hud, panel });
 const facing = new FacingPointer(scene, camera, panel, room.surfaces); // outlined 3D arrow on the dial, aimed at the screen-centre point
-const sketch = new OpeningTool(scene, camera, laser, hud);
-let mode = 'feel'; // 'feel' (generative, default) | 'sketch' (draw openings by hand, K)
+const edge = new EdgeEditor({ scene, camera, laser, room, design, feel, hud }); // grab an edge, move, click to set
 
 // The dial no longer prints the step (it floats with no text); keep the hook.
 hud.onStep = (text) => panel.setHint(text);
 hud.setStep('Aim at a wall · pinch');
 
-// Every change (approval, sketched opening, undo) is rebuilt and sent to the
+// Every change (approval, edge edit, undo) is rebuilt and sent to the
 // vision server, which writes exchange/openings.json + exchange/design.json.
 design.onChange = (state) => {
-  room.update(state);
+  room.update(state, { steady: edge.committing }); // an edge edit's light was already there
   look.bounds = { ...state.bounds };
   design.send(link);
 };
-sketch.onCommit = (type, wallId, u0, v0, u1, v1) => design.addOpening(wallId, type, u0, v0, u1, v1);
 
 // Sync on every (re)connect. A freshly loaded page is the empty ghost room, so
 // this also clears Grasshopper / Rhino back to it.
@@ -124,27 +122,37 @@ link.addEventListener('connection', () => {
 
 function select() {
   if (!started) return;
+  // An edge is held: this click sets it where it is.
+  if (edge.active) {
+    edge.commit();
+    laser.pulse();
+    return;
+  }
   // While the search plays back, any pinch skips to the results.
   if (feel.state === 'searching') return feel.skip();
+  // Pointing at an editable edge (it is highlighted): grab it.
+  if (!feel.busy && edge.grab()) {
+    selection.clear();
+    laser.pulse();
+    return;
+  }
   const hit = laser.hit;
   if (!hit) return;
-  // The dial is always a feel pad (for the wall you face) in Feel mode.
+  // The dial is always a feel pad (for the wall you face).
   if (hit.surface.kind === 'panel' && !feel.busy) {
-    if (mode === 'feel' && feel.press(hit)) laser.pulse();
+    if (feel.press(hit)) laser.pulse();
     return;
   }
   laser.pulse();
   if (feel.busy) return feel.press(hit);
 
-  if (mode === 'sketch') {
-    if (sketch.press(hit)) return selection.clear();
-  } else if (hit.surface.kind === 'wall' || hit.surface.kind === 'ceiling') {
-    // Feel mode: a wall or the ceiling opens the feel pad, locked to it.
+  if (hit.surface.kind === 'wall' || hit.surface.kind === 'ceiling') {
+    // A wall or the ceiling opens the feel pad, locked to it.
     selection.clear();
     return feel.open(hit);
   }
 
-  // Floor (and anything in Sketch mode the sketch tool didn't take): area of interest.
+  // Floor: area of interest.
   selection.set(hit);
   hud.toast(`${hit.surface.label} · area of interest`);
   const s = hit.surface;
@@ -171,15 +179,11 @@ function clearSelection() {
   selection.clear();
 }
 
-function setMode(next) {
-  if (next === mode) return;
-  if (feel.busy) feel.cancel(next === 'sketch' ? 'Sketch mode' : 'Feel mode');
-  mode = next;
-  sketch.setActive(mode === 'sketch');
-  hud.setMode(mode);
-  feel.setArmed(mode === 'feel');
-  if (mode === 'feel') hud.setStep('Face a wall · pick a feel on the dial');
-  hud.toast(mode === 'sketch' ? 'Sketch · draw openings by hand (K to leave)' : 'Feel · shape the room by how it should feel');
+/** Edges light up only when nothing else owns the pointer. */
+function edgeHoverAllowed() {
+  if (!started || feel.busy || pointer.mode === 'idle' || pointer.overUI) return false;
+  if (laser.hit && (laser.hit.surface.kind === 'panel' || laser.hit.option)) return false; // on the dial
+  return !(look.drag && look.drag.moved > 4); // turning the view
 }
 
 // ------------------------------------------------------------ keyboard
@@ -188,20 +192,24 @@ window.addEventListener('keydown', (e) => {
   if (!started) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') {
-    if (feel.busy) feel.cancel();
-    else if (sketch.busy) sketch.cancel();
+    if (edge.active) edge.cancel();
+    else if (feel.busy) feel.cancel();
     else clearSelection();
   }
   if (k === 'backspace' || k === 'delete') {
     e.preventDefault();
-    if (feel.busy) feel.cancel();
-    else if (sketch.busy) sketch.cancel();
+    if (edge.active) edge.cancel();
+    else if (feel.busy) feel.cancel();
     else {
       const undone = design.undo();
-      hud.toast(!undone ? 'Nothing to undo' : undone.title ? `Undid · ${undone.title} on the ${undone.target === 'ceiling' ? 'ceiling' : `${undone.wall} wall`}` : 'Undid the last opening');
+      hud.toast(
+        !undone ? 'Nothing to undo' :
+        undone.kind === 'edit' ? `Undid · ${undone.title}` :
+        undone.title ? `Undid · ${undone.title} on the ${undone.target === 'ceiling' ? 'ceiling' : `${undone.wall} wall`}` :
+        'Undid the last change'
+      );
     }
   }
-  if (k === 'k') setMode(mode === 'feel' ? 'sketch' : 'feel');
   if (k === 'c') {
     link.setEnabled(!link.enabled);
     hud.toast(link.enabled ? (link.connected ? 'Camera on · raise your hand to point' : 'Camera on · vision server not running') : 'Camera off · mouse mode');
@@ -380,11 +388,11 @@ function frame(now) {
 
   camera.updateMatrixWorld();
   laser.update(started ? pointer : { ...pointer, mode: 'idle' }, dt, t);
+  edge.update(dt, pointer, edgeHoverAllowed()); // hover / drag, from this frame's ray
   if (pointer.takeSelect()) select(); // raycast above used the exact press position
   // In mouse mode the reticle *is* the cursor.
   renderer.domElement.classList.toggle('reticle-cursor', started && pointer.source === 'mouse' && !!laser.hit);
   selection.update(dt);
-  sketch.update(dt);
   feel.update(dt);
   facing.update(dt); // after the panel has placed the dial this frame
   room.tick(dt);
@@ -416,4 +424,4 @@ window.addEventListener('resize', () => {
 });
 
 // Debug handle for the console.
-window.aai = { scene, camera, link, pointer, laser, selection, design, room, feel, facing, sketch, look, renderer, labels, perf, get composer() { return composer; } };
+window.aai = { scene, camera, link, pointer, laser, selection, design, room, feel, facing, edge, look, renderer, labels, perf, get composer() { return composer; } };

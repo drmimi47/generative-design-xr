@@ -28,7 +28,6 @@ export class Hud {
       camEmpty: $('#cam-empty'),
       camEmptyTitle: $('#cam-empty-title'),
       toast: $('#toast'),
-      mode: $('#mode'),
       vision: $('.vision'),
     };
     this.lastVision = '';
@@ -153,11 +152,6 @@ export class Hud {
   setStep(text) {
     this.step = text;
     this.onStep?.(text);
-  }
-
-  setMode(mode) {
-    this.el.mode.textContent = mode === 'sketch' ? 'Sketch' : 'Feel';
-    this.el.mode.dataset.mode = mode;
   }
 
   toast(text) {

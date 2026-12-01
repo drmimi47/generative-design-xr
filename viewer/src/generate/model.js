@@ -155,6 +155,27 @@ export function moveWall(state, id, d) {
   }
 }
 
+/**
+ * How far wall `id` may move along its normal by hand (d > 0 = outward), with
+ * no per-step cap: the room stays within LIMITS.dimMin..dimMax, and pulling
+ * it in stops LIMITS.corner short of every opening on the two walls it meets
+ * and of every skylight (the same rules as makeSpec in genome.js, without
+ * LIMITS.stepMax). Staying put (d = 0) is always inside the range.
+ */
+export function wallMoveRange(state, id) {
+  const f = wallFrame(state, id);
+  const { x0, x1, z0, z1 } = state.bounds;
+  const L0 = f.bound[0] === 'z' ? z1 - z0 : x1 - x0;
+  const b = state.bounds[f.bound], k = f.bound[0];
+  let dMin = LIMITS.dimMin - L0;
+  for (const nb of f.across) {
+    for (const o of state.walls[nb].openings) dMin = Math.max(dMin, f.out < 0 ? b + LIMITS.corner - o.a0 : o.a1 + LIMITS.corner - b);
+  }
+  for (const o of skylightsOf(state)) dMin = Math.max(dMin, f.out < 0 ? b + LIMITS.corner - o[`${k}0`] : o[`${k}1`] + LIMITS.corner - b);
+  dMin = Math.min(dMin, 0);
+  return { dMin, dMax: Math.max(LIMITS.dimMax - L0, 0) };
+}
+
 export function centre(state) {
   const { x0, x1, z0, z1 } = state.bounds;
   return [(x0 + x1) / 2, (z0 + z1) / 2];

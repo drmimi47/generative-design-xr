@@ -1,5 +1,5 @@
 import { ROOM, toRhino, round } from './config.js';
-import { WALLS, createState, cloneState, wallFrame, openingUV, openingFromUV, centre, dims, skylightsOf } from './generate/model.js';
+import { WALLS, createState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
 
 /**
  * The single source of truth for what has been built: the design state, an
@@ -22,7 +22,7 @@ export class Design {
     this.onChange?.(this.state, entry ? 'approve' : 'edit');
   }
 
-  /** Revert the last approval or sketched opening. Returns what was undone. */
+  /** Revert the last approval or edge edit. Returns what was undone (its history entry). */
   undo() {
     const last = this.undoStack.pop();
     if (!last) return null;
@@ -30,14 +30,6 @@ export class Design {
     if (last.entry) this.history.pop();
     this.onChange?.(this.state, 'undo');
     return last.entry || { kind: 'edit' };
-  }
-
-  /** An opening drawn by hand in Sketch mode (wall-local u / v). */
-  addOpening(wallId, type, u0, v0, u1, v1) {
-    const next = cloneState(this.state);
-    const f = wallFrame(next, wallId);
-    next.walls[wallId].openings.push(openingFromUV(f, u0, v0, u1, v1, type));
-    this.commit(next);
   }
 
   // ------------------------------------------------------------ exchange

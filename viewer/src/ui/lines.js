@@ -12,7 +12,7 @@ import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
  *                      hatches, petals, dimension lines, the diff wireframe
  *   regular   ~1.5 px  primary outlines: panels, chips, the dial's rim and
  *                      hollow ring, the reticle, the facing arrow, option
- *                      contours, the ghost lobe, the Sketch rectangle
+ *                      contours, the ghost lobe
  *   emphasis  ~2 px    active / previewed / hover states, the amount and
  *                      progress arcs
  *

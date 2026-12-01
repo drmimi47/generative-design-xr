@@ -70,7 +70,7 @@ export class FeelController {
     this.metrics = new WeakMap();
     this.amount = AMOUNT.default; // how strong the last picked feel was (1..10)
     laser.overlay = panel.overlayTargets;
-    this.armed = true; // the dial is always a feel pad for the wall you face (off in Sketch mode)
+    this.armed = true; // the dial is always a feel pad for the wall you face (off while an edge is dragged)
     this.facingId = null;
     this.lookingUp = false;
     this.focusShown = false;
@@ -400,7 +400,7 @@ export class FeelController {
     this.laser.overlay = this.panel.targets; // sectors first, then the dial disc
   }
 
-  /** Turn the dial on / off as a pad (Sketch mode turns it off). */
+  /** Turn the dial on / off as a pad (off while an edge is dragged, edgeEdit.js). */
   setArmed(on) {
     this.armed = on;
     if (!on && this.focusShown) {
