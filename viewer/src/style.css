@@ -151,11 +151,6 @@ html, body {
 .toast.is-visible { opacity: 1 !important; transform: translate(-50%, 0); }
 
 /* -------------------------------------------------- in-world labels */
-.reticle-label {
-  font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text);
-  text-shadow: var(--bloom-text);
-  white-space: nowrap; transition: opacity 0.25s;
-}
 .dim-label {
   font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text);
   padding: 1px 8px; border-radius: 999px; white-space: nowrap;

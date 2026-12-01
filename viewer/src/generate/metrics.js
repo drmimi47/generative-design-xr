@@ -94,13 +94,6 @@ export function reflected(state, glazed, roof = 0) {
   return (0.85 / (A * (1 - R_AVG))) * (glazed * (C_SKY * R_FW + 5 * R_CW) + roof * C_ROOF * R_FW);
 }
 
-/** Skylight (roof glazing) area, m^2. */
-export function roofArea(state) {
-  let a = 0;
-  for (const s of skylightRects(state)) a += s.w * s.d;
-  return a;
-}
-
 /** Daylight factor statistics on the work plane. */
 export function daylight(state, { values = false } = {}) {
   const rects = openingRects(state);

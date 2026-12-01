@@ -34,11 +34,21 @@ export function cellLines(c) {
   return [LIGHT_WORD[c.light], SPACE_WORD[c.space]].filter(Boolean);
 }
 
-/** Title for HUD panels, e.g. "Brighter · Roomier". */
-export function cellTitle(c) {
+/**
+ * Title for HUD panels and the history, e.g. "Brighter · Roomier", or with
+ * the "how" refinement it was asked with (search.refinementsFor): "Roomier · taller".
+ */
+export function cellTitle(c, refine = null) {
   if (!c.light && !c.space) return 'Same feel · new take';
-  return cellLines(c).join(' · ');
+  const how = refine ? REFINE_WORD[c.space < 0 ? 'down' : 'up'][refine] : null;
+  return [...cellLines(c), ...(how ? [how.toLowerCase()] : [])].join(' · ');
 }
+
+// The "how" words (search.refinementsFor offers them; ids are the levers / characters).
+const REFINE_WORD = {
+  up: { height: 'Taller', wall: 'Deeper', even: 'Even', dramatic: 'Dramatic' },
+  down: { height: 'Lower', wall: 'Closer', even: 'Even', dramatic: 'Dramatic' },
+};
 
 /**
  * One light step: x1.6 in daylight factor, but always at least 1 % DF so the
@@ -67,5 +77,7 @@ export function targetsFor(cell, base, amount = AMOUNT_DEFAULT) {
     novelty: !cell.light && !cell.space,
     // Only light was asked for: reshaping the room is an unrequested change.
     holdShape: !!cell.light && !cell.space,
+    // Only space was asked for: the daylight holds (openings may resize to keep it).
+    holdLight: !cell.light && !!cell.space,
   };
 }

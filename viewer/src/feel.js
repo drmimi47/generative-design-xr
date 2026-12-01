@@ -3,8 +3,7 @@ import { cloneState } from './generate/model.js';
 import { searchAsync } from './generate/client.js';
 import { applyOption } from './generate/search.js';
 import { morph, ease } from './generate/tween.js';
-import { cellById, cellTitle, targetsFor } from './generate/targets.js';
-import { daylight, space } from './generate/metrics.js';
+import { cellById, cellTitle } from './generate/targets.js';
 import { feelField, feelPrep, feelReference, ghostReach, AMOUNT } from './generate/feelField.js';
 
 /**
@@ -19,7 +18,10 @@ import { feelField, feelPrep, feelReference, ghostReach, AMOUNT } from './genera
  *              dial blooms with the sampled options (petals) and converges
  *              (pinch = skip)
  *   choosing   hover A / B / C to preview in the room and on the dial, pinch
- *              one to build it; Again = new seed, Discard = back to how it was
+ *              one to build it; Again = new seed, Discard = back to how it was;
+ *              the optional "how" chips (Taller / Deeper, Even / Dramatic ...,
+ *              search.refinementsFor) search the same pick again, biased
+ *              that way (pinch the lit one again to drop it)
  *
  * The search itself runs in a worker and takes a fraction of a second; the
  * ~3 s playback exists so people can see that many options were tried, how
@@ -67,8 +69,8 @@ export class FeelController {
     // Neutral = the room as you found it, from where you started.
     this.ref = feelReference(design.state, this.camera.position, this.camera.rotation.y);
     this.preps = new WeakMap();
-    this.metrics = new WeakMap();
     this.amount = AMOUNT.default; // how strong the last picked feel was (1..10)
+    this.refine = null; // the optional "how" of the pick on show (search.refinementsFor)
     laser.overlay = panel.overlayTargets;
     this.armed = true; // the dial is always a feel pad for the wall you face (off while an edge is dragged)
     this.facingId = null;
@@ -89,12 +91,11 @@ export class FeelController {
     // A built wall or ceiling can be reopened: the search starts from it as built.
     this.wallId = s.kind === 'ceiling' ? CEILING : s.id;
     this.rebuilding = this.room.isLocked(this.wallId);
-    this.panel.pad(this.#labelOf(this.wallId), this.#baseMetrics(), { built: this.rebuilding, edits: this.#edits(this.wallId) });
+    this.panel.pad();
     this.room.setFocus(this.wallId); // the pad is locked to it: show what will change
     this.focusShown = true;
     this.#capture();
     this.state = 'pad';
-    this.hud.setStep('Pick how it should feel · pinch');
   }
 
   /** A pinch while busy. Returns true when consumed. */
@@ -109,12 +110,19 @@ export class FeelController {
         this.#capture();
       }
       // The direction picks the feel; how far out you pinched, how strong.
+      this.refine = null;
       this.#run(cellById(opt.slice(5)), this.seed++, this.#amountOf(hit, opt));
       return true;
     }
     if (this.state === 'pad') return true;
     if (this.state === 'choosing') {
       if (opt === 'again') this.#run(this.cell, this.seed++, this.amount);
+      else if (opt?.startsWith('how:')) {
+        // The same pick again, biased one way; the lit one again drops it.
+        const how = opt.slice(4);
+        this.refine = this.refine === how ? null : how;
+        this.#run(this.cell, this.seed++, this.amount);
+      }
       else if (opt === 'discard') this.cancel('Discarded');
       else if (opt && opt.length === 1 && 'ABC'.includes(opt)) this.#approve(opt);
       return true;
@@ -133,13 +141,12 @@ export class FeelController {
     this.token++;
     this.#arm();
     this.#release();
-    this.room.hideBaseline();
+    this.room.diff.release(); // the diff lingers on what changed, if anything
     this.room.setFocus(null);
     this.glide = null;
     this.room.update(this.design.state);
     this.state = 'idle';
     this.result = this.play = this.previewed = null;
-    this.hud.setStep('Face a wall or look up · pick a feel on the dial');
     this.hud.toast(message);
   }
 
@@ -153,20 +160,17 @@ export class FeelController {
     this.skipWhenReady = false;
     // The dashed ghost: which way this feel pushes, from the room as it is.
     const ghost = ghostReach(this.#field(this.design.state).reach, cell, amount);
-    this.panel.search({ title: cellTitle(cell), wall: this.#wallLabel(), seed, ghost });
+    this.panel.search({ ghost });
     this.laser.extraTargets = [];
     this.laser.overlay = this.panel.overlayTargets; // the pad's sector meshes are gone
     this.focusShown = false;
     this.room.setFocus(this.wallId);
     this.glide = null;
     this.room.update(this.design.state); // "Again" starts from the current room, not the last preview
-    // The ceiling has no wall baseline; the before / after diff shows its change.
-    if (this.wallId === CEILING) this.room.diff.setBase(this.design.state);
-    else this.room.showBaseline(this.design.state, this.wallId);
+    this.room.diff.setBase(this.design.state); // the before / after diff shows the change
     this.state = 'searching';
-    this.hud.setStep('Generating · pinch to skip');
 
-    searchAsync({ state: this.design.state, wallId: this.wallId, cell, seed, amount, buildable: this.buildable })
+    searchAsync({ state: this.design.state, wallId: this.wallId, cell, seed, amount, buildable: this.buildable, refine: this.refine })
       .then((result) => {
         if (token !== this.token || this.state !== 'searching') return; // cancelled meanwhile
         this.result = result;
@@ -176,7 +180,6 @@ export class FeelController {
           start: performance.now(), t: 0, frames, step: -1, gi: -1, petalAt: -1,
           dur: Math.min(3.6, Math.max(2.2, 0.6 + frames.length * 0.42)),
         };
-        this.panel.searchReady(result);
         if (this.skipWhenReady) this.#choose();
       })
       .catch((err) => {
@@ -190,12 +193,11 @@ export class FeelController {
     const r = this.result;
     this.state = 'choosing';
     this.play = null;
-    this.panel.choices(r.top, cellTitle(this.cell), r.reach.limited ? r.reach.note : '', r.base);
+    this.panel.choices(r.top, { how: r.refinements ?? [], active: r.refine });
     this.laser.extraTargets = this.panel.targets;
     this.previewed = null;
     this.#preview('A');
     this.#showOptions();
-    this.hud.setStep('Hover to compare · pinch to build');
   }
 
   #approve(id) {
@@ -224,7 +226,8 @@ export class FeelController {
       feel: this.cell.id,
       // How far out it was picked on the pad: 1 (a nudge) .. 5 (one step) .. 10 (a strong push).
       amount: this.cell.light || this.cell.space ? Math.round(this.amount * 10) / 10 : null,
-      title: cellTitle(this.cell),
+      title: cellTitle(this.cell, r.refine),
+      refine: r.refine ?? null, // the "how" it was asked with ('height', 'wall', 'even', 'dramatic'), if any
       seed: r.seed,
       base: r.base,
       targets: { df: r.targets.df, volume: r.targets.volume },
@@ -241,13 +244,13 @@ export class FeelController {
     };
     this.#arm();
     this.#release();
-    this.room.hideBaseline();
+    this.room.diff.release();
     this.room.setFocus(null);
     this.state = 'idle';
     this.result = this.play = this.previewed = this.glide = null;
     this.design.commit(next, entry); // -> room.update + solidify, exchange
-    this.hud.toast(`${revision > 1 ? 'Reshaped' : 'Built'} ${id} · ${opt.caption}`);
-    this.hud.setStep('Face a wall or look up · pick a feel on the dial');
+    const how = r.refinements?.find((x) => x.id === r.refine)?.label;
+    this.hud.toast(`${revision > 1 ? 'Reshaped' : 'Built'} ${id}${how ? ` · ${how}` : ''} · ${opt.caption}`);
   }
 
   // ------------------------------------------------------------ per frame
@@ -255,7 +258,7 @@ export class FeelController {
     // The dial always shows the room as it is on screen (including previews),
     // felt from where you stand, looking where you look.
     const field = this.#field(this.room.state ?? this.design.state);
-    this.panel.setLive(field, this.#roomInfo());
+    this.panel.setLive(field);
     this.#tickGlide();
 
     if (this.state === 'idle') this.#idleHover();
@@ -263,11 +266,9 @@ export class FeelController {
       this.panel.showWords = true;
       const opt = this.laser.hit?.option || null;
       const cell = opt?.startsWith('cell:') ? cellById(opt.slice(5)) : null;
-      const base = this.panel.info.base;
       const amount = cell ? this.#amountOf(this.laser.hit, opt) : null;
       const rho = cell ? this.panel.amountAt(this.laser.hit.point).rho : 0;
-      this.panel.padHover(cell, cell ? targetsFor(cell, base, amount ?? AMOUNT.default) : null,
-        cell ? ghostReach(field.reach, cell, amount ?? AMOUNT.default) : null, amount, rho);
+      this.panel.padHover(cell, amount, rho);
     } else if (this.state === 'searching') {
       this.#playback();
     } else if (this.state === 'choosing') {
@@ -293,8 +294,8 @@ export class FeelController {
       p.step = step;
       const f = frames[step];
       this.#glide(f.state, Math.min(GLIDE, 0.7 * p.dur / frames.length));
-      this.panel.searchFrame({ rec: f.rec, gi: log.indexOf(f.rec), cand: f.cand, result: this.result }, k);
-    } else this.panel.searchFrame(this.panel.info.frame, k);
+    }
+    this.panel.searchProgress(k);
     // Dial: the sampled options of each generation as petals, at a calm rate.
     const gi = Math.min(log.length - 1, Math.floor(k * log.length));
     if (gi !== p.gi && p.t - p.petalAt >= PETAL_EVERY) {
@@ -381,21 +382,10 @@ export class FeelController {
   }
 
   /** The room as built (not previews): the base for the pad's targets. */
-  #roomInfo() {
-    const st = this.design.state;
-    let m = this.metrics.get(st);
-    if (!m) {
-      const sp = space(st);
-      m = { df: daylight(st).avg, volume: sp.volume, dims: `${sp.width.toFixed(1)} × ${sp.depth.toFixed(1)} × ${sp.height.toFixed(1)} m` };
-      this.metrics.set(st, m);
-    }
-    return m;
-  }
-
   /** The dial as a pad while idle: the facing wall (or the ceiling, looking up) is the one it would change. */
   #arm() {
     this.facingId = this.#facingTarget();
-    this.panel.pad(this.#labelOf(this.facingId), this.#baseMetrics(), { built: this.room.isLocked(this.facingId), edits: this.#edits(this.facingId) });
+    this.panel.pad();
     this.panel.showWords = false;
     this.laser.overlay = this.panel.targets; // sectors first, then the dial disc
   }
@@ -413,11 +403,8 @@ export class FeelController {
     const hit = this.laser.hit;
     const onDial = this.armed && hit?.surface?.kind === 'panel';
     const id = this.#facingTarget();
-    if (id !== this.facingId) {
-      this.facingId = id;
-      Object.assign(this.panel.info, { wall: this.#labelOf(id), built: this.room.isLocked(id), edits: this.#edits(id) });
-    }
-    // Pointing at the dial half-ghosts the wall that would change (the axis words are always on).
+    this.facingId = id;
+    // Pointing at the dial outlines the wall that would change (the axis words are always on).
     this.panel.showWords = onDial;
     if (onDial !== this.focusShown || (onDial && this.room.focusId !== id)) {
       this.room.setFocus(onDial ? id : null);
@@ -425,13 +412,10 @@ export class FeelController {
     }
     const opt = onDial ? hit.option || null : null;
     const cell = opt?.startsWith('cell:') ? cellById(opt.slice(5)) : null;
-    const base = this.#baseMetrics(); // the room as built now (undo may have changed it)
-    this.panel.info.base = base;
     const amount = cell ? this.#amountOf(hit, opt) : null;
     const rho = cell ? this.panel.amountAt(hit.point).rho : 0;
     const field = this.#field(this.room.state ?? this.design.state);
-    this.panel.padHover(cell, cell ? targetsFor(cell, base, amount ?? AMOUNT.default) : null,
-      cell ? ghostReach(field.reach, cell, amount ?? AMOUNT.default) : null, amount, rho);
+    this.panel.padHover(cell, amount, rho);
   }
 
   /** The ceiling while you clearly look up (with hysteresis), otherwise the wall straight ahead. */
@@ -452,26 +436,14 @@ export class FeelController {
     return best;
   }
 
-  #labelOf(id) {
-    if (id === CEILING) return 'Ceiling';
-    return `${id[0].toUpperCase()}${id.slice(1)} wall`;
-  }
-
   #capture() {
     this.laser.exclusive = true;
     this.laser.extraTargets = this.panel.targets;
-    this.laser.showLabel = false;
   }
 
   #release() {
     this.laser.exclusive = false;
     this.laser.extraTargets = [];
-    this.laser.showLabel = true;
-  }
-
-  #baseMetrics() {
-    const m = this.#roomInfo();
-    return { df: m.df, volume: m.volume };
   }
 
   /** How many approved steps have shaped this wall (or the ceiling) so far. */
@@ -480,9 +452,6 @@ export class FeelController {
     return this.design.history.filter((e) => e.wall === id).length;
   }
 
-  #wallLabel() {
-    return this.wallId ? this.#labelOf(this.wallId) : '';
-  }
 }
 
 /** True when two states would look the same (to the centimetre). */

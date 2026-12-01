@@ -147,13 +147,6 @@ export class Hud {
     el.fps.textContent = vision === 'live' && h ? `${Math.round(h.fps)} fps · ${Math.round(h.ms ?? 0)} ms` : '';
   }
 
-  // ------------------------------------------------------------- prompts
-  /** The current step (main.js wires onStep; the dial no longer shows it). */
-  setStep(text) {
-    this.step = text;
-    this.onStep?.(text);
-  }
-
   toast(text) {
     const t = this.el.toast;
     t.textContent = text;

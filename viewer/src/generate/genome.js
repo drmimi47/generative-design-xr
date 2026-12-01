@@ -1,4 +1,4 @@
-import { LIMITS, WALLS, wallFrame, openingUV, openingFromUV, cloneState, moveWall, skylightsOf } from './model.js';
+import { LIMITS, WALLS, wallFrame, openingUV, openingFromUV, cloneState, moveWall, skylightsOf, envRange } from './model.js';
 
 /**
  * Genome for one request: "make the room feel like X, working on wall W".
@@ -56,7 +56,7 @@ export function makeSpec(state, wallId, { buildable = true } = {}) {
   const L0 = f.bound[0] === 'z' ? z1 - z0 : x1 - x0; // the room dimension this wall controls
 
   let dMin = Math.max(LIMITS.dimMin - L0, -LIMITS.stepMax);
-  const dMax = Math.min(LIMITS.dimMax - L0, LIMITS.stepMax);
+  let dMax = Math.min(LIMITS.dimMax - L0, LIMITS.stepMax);
   // Pulling the wall in must not cut through openings on the two walls it meets.
   const b = state.bounds[f.bound];
   for (const id of f.across) {
@@ -70,6 +70,8 @@ export function makeSpec(state, wallId, { buildable = true } = {}) {
     dMin = Math.max(dMin, f.out < 0 ? b + LIMITS.corner - o[`${k}0`] : o[`${k}1`] + LIMITS.corner - b);
   }
   dMin = Math.min(dMin, 0); // staying put is always allowed
+  // In a walkable world: never into a neighbouring room, and a shared wall stays put.
+  ({ dMin, dMax } = envRange(state, wallId, dMin, dMax));
 
   // The ceiling may not drop below any opening that stays.
   let maxHead = 0;

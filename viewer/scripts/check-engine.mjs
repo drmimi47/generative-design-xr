@@ -10,7 +10,13 @@ import { viewFactorV, viewFactorSkyV, feelField, feelReference, leaning, ghostRe
 import { openingRects } from '../src/generate/model.js';
 import { morph, ease } from '../src/generate/tween.js';
 import { listEdges, edgeKey, edgeValue, edgeRange, snapEdge, applyEdge, INCH, OPENING } from '../src/generate/edit.js';
-import { wallMoveRange, skylightsOf } from '../src/generate/model.js';
+import { wallMoveRange, skylightsOf, WALL_T } from '../src/generate/model.js';
+import {
+  WALK, isPassable, inside, wallSolids, collide, spawnBounds, ghostRoom, clash, sharedWalls, envFor,
+  pullShared, pushShared, markDoorway, distanceTo,
+} from '../src/generate/world.js';
+import { World } from '../src/world.js';
+import { Design } from '../src/design.js';
 
 let failures = 0;
 const ok = (cond, msg) => {
@@ -679,6 +685,389 @@ section('Edge editing: ranges, snapping, constraints (generate/edit.js)');
   }
   ok(agree, 'wallMoveRange agrees with the search (makeSpec) once capped by LIMITS.stepMax');
 }
+
+// ------------------------------------------------------------ walkable world
+section('Walkable world: passability, collision, spawning, neighbours');
+{
+  const T = WALL_T;
+  const door = { a0: -0.45, a1: 0.45, v0: 0, v1: 2.1, type: 'window' };
+  ok(isPassable(door), 'a floor-level opening 2.1 m tall and 0.9 m wide is walkable');
+  ok(!isPassable({ ...door, v0: 0.9 }), 'a window with a sill is not');
+  ok(!isPassable({ ...door, v1: 0.6 }), 'a low floor-level slot is not');
+  ok(!isPassable({ ...door, a0: -0.2, a1: 0.2 }), 'a 0.4 m gap is too narrow');
+
+  // Room A: east wall built with a door at z in [-0.45, 0.45], everything else ghost.
+  const A = createState();
+  A.walls.east = { locked: true, openings: [{ ...door }] };
+  const solids = wallSolids(A);
+  ok(solids.length === 2, `the built east wall is two solid pieces either side of the door (${solids.length})`);
+  const thru = collide({ x: 3.0, z: 0 }, { x: 1.0, z: 0 }, solids);
+  ok(thru.x > 3.9, `walking east through the door passes (x ${thru.x.toFixed(2)})`);
+  const blocked = collide({ x: 3.0, z: 2 }, { x: 1.0, z: 0 }, solids);
+  ok(Math.abs(blocked.x - (3.6 - WALK.radius)) < 1e-9, `walking east into solid wall stops ${WALK.radius} m short (x ${blocked.x.toFixed(2)})`);
+  const slide = collide({ x: 3.0, z: 2 }, { x: 1.0, z: -0.3 }, solids);
+  ok(Math.abs(slide.z - 1.7) < 1e-9, 'and slides along it');
+  const ghost = collide({ x: -3.0, z: 0 }, { x: -1.0, z: 0 }, solids);
+  ok(ghost.x < -3.9, 'an unbuilt (ghost) wall does not block');
+  const jamb = collide({ x: 3.0, z: 0.4 }, { x: 1.0, z: 0 }, solids);
+  ok(jamb.x < 3.6, 'the door jamb blocks a body that does not fit through');
+
+  // Leaving A eastwards: the next cell, sharing A's east wall.
+  const size = { width: 7.2, depth: 6 };
+  const nb = spawnBounds(A, { x: 3.6 + T * 0.6, z: 0 }, [], size);
+  ok(nb && Math.abs(nb.x0 - (3.6 + T)) < 1e-9 && Math.abs(nb.x1 - nb.x0 - 7.2) < 1e-9 && nb.z0 === A.bounds.z0 && nb.z1 === A.bounds.z1,
+    'a spawned room is the next cell east, one wall thickness away, as deep as the room left');
+  const diag = spawnBounds(A, { x: 3.8, z: 3.2 }, [], size);
+  ok(diag && Math.abs(diag.x0 - (3.6 + T)) < 1e-9 && Math.abs(diag.z0 - (3 + T)) < 1e-9, 'leaving through a corner spawns the diagonal cell');
+  ok(spawnBounds(A, { x: 0, z: 0 }, [], size) === null, 'nothing spawns while you are inside');
+  // A kept room in the way: the spawned room is cut back, you stay inside, nothing overlaps.
+  const Q = { id: 9, state: ghostRoom({ x0: 6, x1: 9, z0: -1, z1: 5 }, 3) };
+  const cut = spawnBounds(A, { x: 3.8, z: -2 }, [Q], size);
+  ok(cut && !clash(cut, Q.state.bounds) && inside({ bounds: cut }, { x: 3.9 + 0.1, z: -2 }),
+    `a spawned room stops short of a room in the way (${cut && `${cut.x0.toFixed(2)}..${cut.x1.toFixed(2)} x ${cut.z0.toFixed(2)}..${cut.z1.toFixed(2)}`})`);
+  const B = ghostRoom(nb, 3);
+  ok(!clash(B.bounds, A.bounds), 'two rooms sharing a wall do not clash');
+
+  // Shared walls and neighbours as constraints.
+  const recA = { id: 1, state: A }, recB = { id: 2, state: B };
+  const shB = sharedWalls(B, [recA]);
+  ok(shB.west.length === 1 && shB.west[0].wall === 'east' && shB.north.length === 0, "B's west wall is A's east wall");
+  const pulled = pullShared(B, [recA]);
+  ok(pulled.walls.west.locked && pulled.walls.west.openings.length === 1 && pulled.walls.west.openings[0].a0 === door.a0,
+    "B takes A's side of the shared wall: built, with the same door");
+  ok(pullShared(pulled, [recA]) === pulled, 'pulling again changes nothing (same object)');
+  const edited = cloneState(pulled);
+  edited.walls.west.openings[0].a1 = 0.75;
+  const pushed = pushShared(edited, [recA]);
+  ok(pushed.length === 1 && pushed[0].state.walls.east.openings[0].a1 === 0.75 && A.walls.east.openings[0].a1 === door.a1,
+    "an edit on B's side reaches A's side (as a new state; A's old state is untouched)");
+  const envB = envFor(pulled, [recA]);
+  ok(envB.shared.west && !envB.shared.east && envB.maxOut.east === Infinity && envB.maxOut.west === 0, 'env: the shared wall stays put, open ground is unlimited');
+  // C two metres north of B: B's north wall may move out 2 m minus a wall.
+  const C = { id: 3, state: ghostRoom({ x0: nb.x0 + 1, x1: nb.x0 + 4, z0: nb.z0 - 2 - 4, z1: nb.z0 - 2 }, 3) };
+  const envBC = envFor(pulled, [recA, C]);
+  ok(Math.abs(envBC.maxOut.north - (2 - T)) < 1e-9, `env: a wall stops a wall thickness short of the next room (${envBC.maxOut.north.toFixed(2)} m)`);
+  const sB = cloneState(pulled);
+  sB.env = envBC;
+  const rW = wallMoveRange(sB, 'west'), rN = wallMoveRange(sB, 'north');
+  ok(rW.dMin === 0 && rW.dMax === 0, 'edge editing: the shared wall cannot move');
+  ok(Math.abs(rN.dMax - (2 - T)) < 1e-9, 'edge editing: the north wall stops before the next room');
+  const spN = makeSpec(sB, 'north');
+  ok(spN.dMax <= 2 - T + 1e-9 && makeSpec(sB, 'west').dMax === 0 && makeSpec(sB, 'west').dMin === 0, 'the search obeys the same limits');
+  const roomy = search({ state: sB, wallId: 'north', cell: CELLS.find((c) => c.space > 0 && c.light === 0) ?? CELLS[0], seed: 3, amount: 10 });
+  ok(roomy.top.every((o) => !clash(o.state.bounds, C.state.bounds) && !clash(o.state.bounds, A.bounds)),
+    `a "Roomier" search never pushes a wall into a neighbour (${roomy.top.map((o) => o.state.bounds.z0.toFixed(2)).join(', ')})`);
+  ok(cloneState(sB).env === sB.env, 'cloneState keeps the neighbours (env)');
+
+  // Walking through a door makes it a doorway (the search keeps doorways).
+  const marked = markDoorway(A, 'east', 0.1);
+  ok(marked !== A && marked.walls.east.openings[0].type === 'doorway' && A.walls.east.openings[0].type === 'window', 'the opening you walked through becomes a doorway');
+  ok(markDoorway(A, 'east', 2.5) === A, 'walking through solid wall marks nothing');
+  ok(makeSpec(marked, 'east').fixed.length === 1, 'a doorway is fixed while the search works on its wall');
+  ok(Math.abs(distanceTo(B, { x: 0, z: 0 }) - nb.x0) < 1e-9 && distanceTo(B, { x: nb.x0 + 1, z: 0 }) === 0, 'distance to a room footprint (for drawing only nearby rooms)');
+}
+
+section('Walkable world: walking between rooms (World)');
+{
+  const design = new Design();
+  const world = new World(design);
+  const step = (p, dx, dz, n = 60) => {
+    for (let i = 0; i < n; i++) p = world.walk(p, { x: dx / n, z: dz / n }, 1 / 60);
+    return p;
+  };
+  // An untouched start room: walking out through its ghost wall leaves nothing behind.
+  let p = step({ x: 0, z: 0 }, 0, 5);
+  ok(world.rooms.length === 1 && world.activeId !== 1 && design.state.bounds.z0 > 3, `walking out of the untouched start room swaps it for the next ghost cell (room ${world.activeId})`);
+  p = step(p, 0, -6);
+  ok(world.rooms.length === 1 && inside(design.state, p), 'and back: still one ghost room, around you');
+
+  // Shape a room with a built east wall and a door, then walk through it.
+  const w2 = new World(new Design());
+  const d2 = w2.design;
+  const s = cloneState(d2.state);
+  s.walls.east = { locked: true, openings: [{ a0: -0.45, a1: 0.45, v0: 0, v1: 2.1, type: 'window' }] };
+  d2.commit(s, { title: 'test' });
+  ok(d2.state.env && d2.state.env.shared.east === false, 'a commit sets the env');
+  const walk = (q, dx, dz, n = 60) => { for (let i = 0; i < n; i++) q = w2.walk(q, { x: dx / n, z: dz / n }, 1 / 60); return q; };
+  let q = walk({ x: 3.0, z: 2 }, 2, 0);
+  ok(q.x < 3.6 && w2.activeId === 1, 'solid built wall: you stay in room 1');
+  q = walk({ x: 3.0, z: 0 }, 2, 0);
+  const r2 = w2.active;
+  ok(w2.activeId !== 1 && w2.rooms.length === 2 && q.x > 4, `through the door: a new ghost room ${w2.activeId} is the active one`);
+  ok(d2.state.walls.west.locked && d2.state.walls.west.openings[0].type === 'doorway', "its west wall is room 1's east wall, with the doorway");
+  ok(w2.rooms[0].state.walls.east.openings[0].type === 'doorway', 'room 1 persists behind you, its door now a doorway');
+  ok(d2.state.env.shared.west && d2.undoStack.length === 0 && d2.history.length === 0, 'the new room has its own (empty) undo and history');
+  // Shape the new room, walk back, then come back.
+  const t = cloneState(d2.state);
+  t.height = 3.3;
+  d2.commit(t, { title: 'raise' });
+  q = walk(q, -2, 0);
+  ok(w2.activeId === 1 && d2.history.length === 1 && d2.history[0].title === 'test', 'walking back: room 1 is active again, with its own history');
+  q = walk(q, 2, 0);
+  ok(w2.activeId === r2.id && d2.state.height === 3.3, 'and room 2 kept its shape');
+  // Undo in room 2 brings it back to untouched; leaving it then drops it.
+  d2.undo();
+  q = walk(q, -2, 0);
+  ok(w2.activeId === 1 && w2.rooms.length === 1, 'an untouched ghost room vanishes once you leave it');
+  const msg = w2.worldMessage();
+  ok(msg.type === 'world' && msg.rooms.length === 1 && msg.rooms[0].walls.east.openings[0].type === 'doorway', 'the world message lists the rooms in place');
+  ok(!('env' in d2.designMessage().state), 'the design message is unchanged (no env)');
+  ok(d2.openingsMessage().type === 'openings', 'the openings message is unchanged');
+}
+
+// ======================================================= walk-through world: seamless (begin)
+// Phantom cells (drawn ahead of you) are exactly the rooms you walk into, shared walls are drawn
+// once, undo can't grow a room into its neighbour, a random walk never breaks the world.
+section('Walkable world: phantoms, seams, undo, a random walk');
+{
+  const Wd = await import('../src/generate/world.js');
+  const { apertures } = await import('../src/sunlight.js');
+  const T = WALL_T;
+  const walker = (world) => (p, dx, dz, n = 60) => {
+    for (let i = 0; i < n; i++) p = world.walk(p, { x: dx / n, z: dz / n }, 1 / 60);
+    return p;
+  };
+
+  // Through a door: the phantom beyond it is the room that spawns, wall for wall.
+  const w = new World(new Design());
+  const d = w.design;
+  const s = cloneState(d.state);
+  s.walls.east = { locked: true, openings: [{ a0: -0.45, a1: 0.45, v0: 0, v1: 2.1, type: 'window' }, { a0: 1.2, a1: 2.2, v0: 0.9, v1: 2.1, type: 'window' }] };
+  d.commit(s, { title: 'door' });
+  const ph = w.phantoms({ x: 2.8, z: 0.1 });
+  const pe = ph.find((c) => c.wall === 'east');
+  ok(pe && ph.every((c) => c.owner === 1), `a phantom cell beyond the door (and one per unbuilt wall: ${ph.map((c) => c.wall).join(', ')})`);
+  ok(ph.every((a, i) => ph.every((b, j) => i === j || !clash(a.state.bounds, b.state.bounds))), 'phantoms never overlap');
+  let p = walker(w)({ x: 2.8, z: 0 }, 2, 0);
+  const st = d.state;
+  ok(w.activeId !== 1 && Wd.sameBounds(st.bounds, pe.state.bounds), 'walking through, the room you enter is the phantom you saw');
+  ok(JSON.stringify(st.walls.west.openings.map((o) => [o.a0, o.a1, o.v0, o.v1])) === JSON.stringify(pe.state.walls.west.openings.map((o) => [o.a0, o.a1, o.v0, o.v1]))
+    && st.walls.west.locked === pe.state.walls.west.locked && JSON.stringify(st.env.spans) === JSON.stringify(pe.state.env.spans),
+    "its shared wall and neighbours are the phantom's (same openings, same shared stretch)");
+  // Each side draws half the reveal of a shared opening; others are full depth.
+  const r0 = w.rooms.find((x) => x.id === 1).state;
+  const a1 = apertures(st), a0 = apertures({ ...r0, env: Wd.envFor(r0, [{ id: w.activeId, state: st }]) }); // as worldLight draws it
+  ok(a1.length === 2 && a1.every((a) => Math.abs(a.depth - T / 2) < 1e-9) && a0.filter((a) => a.face === 1).every((a) => Math.abs(a.depth - T / 2) < 1e-9),
+    'a shared wall\'s reveals are drawn half deep from each side (never twice)');
+  ok(apertures(s).length === 2 && apertures(s).every((a) => a.depth === T), 'a lone room draws its reveals full depth');
+  // Phantoms next to a room count as shared for drawing only (withSpans): maxOut untouched.
+  const lone = cloneState(s);
+  lone.env = Wd.envFor(lone, []);
+  const drawn = Wd.withSpans(lone, [pe].map((c) => ({ state: { ...c.state, bounds: { ...c.state.bounds, x0: lone.bounds.x1 + T, x1: lone.bounds.x1 + T + 7.2 } } })));
+  ok(drawn !== lone && drawn.env.shared.east && drawn.env.maxOut.east === Infinity && !lone.env.shared.east, 'a wall next to a phantom is drawn as shared; the search still sees open ground');
+  ok(Wd.withSpans(lone, []) === lone, 'no phantoms: the same state');
+
+  // Out through an unbuilt wall of an untouched room: the next cell is the phantom, and the
+  // room you left (dropped) is a phantom of the new one, in the same place.
+  const g = new World(new Design());
+  const before = { ...g.design.state.bounds };
+  const pg = g.phantoms({ x: 3.2, z: 0 }).find((c) => c.wall === 'east');
+  walker(g)({ x: 3.2, z: 0 }, 1, 0, 30);
+  ok(g.rooms.length === 1 && Wd.sameBounds(g.design.state.bounds, pg.state.bounds), 'through an unbuilt wall you enter the phantom cell');
+  ok(g.phantoms({ x: 4.1, z: 0 }).some((c) => Wd.sameBounds(c.state.bounds, before)), 'the untouched room you left is a phantom right behind you');
+
+  // Openings above a lower room's ceiling (from a taller neighbour) are cut off on its side.
+  const lo = createState({ height: 2.7 });
+  lo.walls.north.openings = [{ a0: 0, a1: 1, v0: 0.9, v1: 3.2, type: 'window' }, { a0: 2, a1: 3, v0: 2.8, v1: 3.4, type: 'window' }];
+  const vis = Wd.openingsIn(lo, 'north');
+  ok(vis.length === 1 && vis[0].v1 === 2.7 && lo.walls.north.openings[0].v1 === 3.2, 'a shared opening is drawn only up to this room\'s ceiling (data untouched)');
+
+  // Undo may not grow a room into a room built next to it since.
+  const u = new World(new Design());
+  const ud = u.design;
+  const small = cloneState(ud.state);
+  small.bounds.x1 = 1.2; // east wall pulled in 2.4 m
+  ud.commit(small, { title: 'smaller' });
+  let q = walker(u)({ x: 0.5, z: 0 }, 1.5, 0); // out through the (unbuilt) east wall
+  const nb = ud.state;
+  ok(u.activeId !== 1 && nb.bounds.x0 > 1.2, `a room spawned where the larger room was (x ${nb.bounds.x0.toFixed(2)})`);
+  const shaped = cloneState(nb);
+  shaped.height = 3.3;
+  ud.commit(shaped, { title: 'raise' });
+  q = walker(u)(q, -1.5, 0);
+  ok(u.activeId === 1, 'back in room 1');
+  const undone = ud.undo();
+  ok(undone?.blocked && ud.state.bounds.x1 === 1.2 && ud.undoStack.length === 1, 'undo is refused while the older, larger room would run into the new one');
+
+  // A random walk through a world with built rooms: never lost, never overlapping, shared walls agree.
+  const r = new World(new Design());
+  const rd = r.design;
+  const rs = cloneState(rd.state);
+  rs.walls.south = { locked: true, openings: [{ a0: -0.5, a1: 0.5, v0: 0, v1: 2.2, type: 'door' }] };
+  rs.walls.west = { locked: true, openings: [] };
+  rd.commit(rs, { title: 'r' });
+  let rp = { x: 0, z: 0 }, lost = 0, overlap = 0, disagree = 0, spawned = 0, kept = 0;
+  seed = 777;
+  for (let k = 0; k < 400; k++) {
+    const ang = rnd() * Math.PI * 2, len = rnd() * 4;
+    const id0 = r.activeId;
+    rp = walker(r)(rp, Math.cos(ang) * len, Math.sin(ang) * len, 40);
+    if (r.activeId !== id0) spawned++;
+    if (!Wd.inside(rd.state, rp, WALK.pad + 0.06)) lost++;
+    // Now and then shape the room you are in (so rooms are kept).
+    if (k % 37 === 5) {
+      const t = cloneState(rd.state);
+      t.walls.north.locked = !t.walls.north.locked;
+      rd.commit(t, { title: `k${k}` });
+      kept++;
+    }
+    const all = r.rooms.map((x) => ({ id: x.id, state: r.stateOf(x) }));
+    for (let i = 0; i < all.length; i++) for (let j = i + 1; j < all.length; j++) if (clash(all[i].state.bounds, all[j].state.bounds)) overlap++;
+    for (const a of all) {
+      const sh = sharedWalls(a.state, all.filter((b) => b.id !== a.id));
+      for (const id of WALLS) for (const x of sh[id]) {
+        const b = all.find((o) => o.id === x.id).state.walls[x.wall];
+        if (b.locked !== a.state.walls[id].locked) disagree++;
+      }
+    }
+  }
+  ok(lost === 0, `400 random walks (${spawned} room changes, ${r.rooms.length} rooms kept): you are always in the room on screen (${lost} lost)`);
+  ok(overlap === 0, `no two rooms ever overlap (${overlap})`);
+  ok(disagree === 0, `both sides of every shared wall agree on built / unbuilt (${disagree})`);
+}
+// ======================================================= walk-through world: seamless (end)
+
+// ======================================================= feel dial: picks change only what they ask (start)
+// A pick changes what it is about and nothing else; the amount scales the
+// change; the dashed ghost runs through the pointer; the "how" refinements
+// bias the lever. (Imports are local so this section stands on its own.)
+{
+  const { refinementsFor } = await import('../src/generate/search.js');
+  const { caption } = await import('../src/generate/describe.js');
+  const { GHOST_LO, RES } = await import('../src/generate/feelField.js');
+  const cell = (id) => CELLS.find((c) => c.id === id);
+  const size = (s) => JSON.stringify([s.bounds, s.height]);
+  const dfStep = (a, b) => Math.abs(Math.log((a + 0.3) / (b + 0.3))); // in log daylight (one light step = log 1.6)
+  const blank = createState();
+  const lived = cloneState(blank); // light from a built wall, a window on the wall being edited
+  lived.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  lived.walls.south.locked = true;
+  lived.walls.east.openings.push({ a0: -1, a1: 0.5, v0: 1.0, v1: 2.3, type: 'window' });
+  const cases = [['blank room', blank, 'north'], ['room with two windows', lived, 'east'], ['room with two windows', lived, 'ceiling']];
+
+  section('Feel picks: pure Brighter / Dimmer hold the room size');
+  for (const [label, st, target] of cases) {
+    for (const id of ['bright', 'dim']) {
+      let moved = 0, n = 0;
+      for (const amount of [1, 5, 10]) for (let seed = 1; seed <= 4; seed++) {
+        const r = search({ state: st, wallId: target, cell: cell(id), seed, amount });
+        for (const o of r.top) { n++; if (size(o.state) !== size(st)) moved++; }
+      }
+      ok(moved === 0, `${id.padEnd(6)} on the ${target} (${label}), amounts 1 / 5 / 10, 4 seeds: walls and ceiling stay (${moved} of ${n} options moved them)`);
+    }
+  }
+
+  section('Feel picks: pure Roomier / Cozier hold the daylight, and move the right way');
+  for (const [label, st, target] of cases) {
+    const df0 = daylight(st).avg;
+    for (const id of ['roomy', 'cozy']) {
+      let worst = 0, wrongWay = 0, n = 0;
+      const s = cell(id).space;
+      for (const amount of [3, 10]) for (let seed = 1; seed <= 3; seed++) {
+        const r = search({ state: st, wallId: target, cell: cell(id), seed, amount });
+        for (const o of r.top) {
+          n++;
+          if (o.match >= 0.6) worst = Math.max(worst, dfStep(o.df, df0));
+          const d = o.ph.d ?? 0, dh = o.state.height - st.height;
+          if (d * s < -1e-6 || dh * s < -1e-6) wrongWay++;
+        }
+      }
+      ok(worst <= 0.12, `${id.padEnd(5)} on the ${target} (${label}): daylight holds within ${(worst / Math.log(1.6) * 100).toFixed(0)} % of a light step (limit 25 %)`);
+      ok(wrongWay === 0, `${id.padEnd(5)} on the ${target}: no wall moves or ceiling change against the pick (${wrongWay} of ${n})`);
+    }
+  }
+  {
+    // New take: both feels hold, the arrangement changes.
+    const r = search({ state: lived, wallId: 'east', cell: cell('same'), seed: 2 });
+    const df0 = daylight(lived).avg, v0 = space(lived).volume;
+    ok(r.top.every((o) => dfStep(o.df, df0) <= Math.log(1.6) * 0.5 && Math.abs(Math.log(o.volume / v0)) <= Math.log(1.25) * 0.5),
+      `new take keeps daylight and volume within half a step (${r.top.map((o) => `"${o.caption}"`).join(', ')})`);
+  }
+
+  section('Feel picks: a bigger amount never makes a smaller change');
+  {
+    const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    const change = (st, target, id, amount, f) => median([1, 2, 3].map((seed) => f(search({ state: st, wallId: target, cell: cell(id), seed, amount }).top[0])));
+    for (const [st, target, id, f, what] of [
+      [blank, 'north', 'bright', (o) => dfStep(o.df, 0), 'daylight'],
+      [lived, 'east', 'bright', (o) => dfStep(o.df, daylight(lived).avg), 'daylight'],
+      [lived, 'east', 'roomy', (o) => Math.log(o.volume / space(lived).volume), 'volume'],
+      [lived, 'ceiling', 'cozy', (o) => -Math.log(o.volume / space(lived).volume), 'volume'],
+    ]) {
+      const c = [1, 3, 5, 7, 10].map((a) => change(st, target, id, a, f));
+      // (A step may land a hair short of the one before where the target is out
+      // of reach: allow a tenth of a light step / a fifth of a space step.)
+      const mono = c.every((x, i) => i === 0 || x >= c[i - 1] - 0.045);
+      ok(mono && c[4] > c[0], `${id} on the ${target}: ${what} change grows with the amount (${c.map((x) => x.toFixed(2)).join(' / ')})`);
+    }
+  }
+
+  section('Feel picks: the optional "how" biases the lever, never the feel');
+  {
+    const ids = (cl, spec) => refinementsFor(cl, spec).map((x) => x.label).join(' / ');
+    const wallSpec = search({ state: lived, wallId: 'east', cell: cell('roomy'), seed: 1 }).spec;
+    const ceilSpec = search({ state: lived, wallId: 'ceiling', cell: cell('roomy'), seed: 1 }).spec;
+    ok(ids(cell('roomy'), wallSpec) === 'Taller / Deeper' && ids(cell('cozy'), search({ state: lived, wallId: 'east', cell: cell('cozy'), seed: 1 }).spec) === 'Lower / Closer',
+      'Roomier offers Taller / Deeper, Cozier Lower / Closer (on a wall that can do both)');
+    ok(ids(cell('bright'), wallSpec) === 'Even / Dramatic' && ids(cell('roomy'), ceilSpec) === '' && ids(cell('same'), wallSpec) === '',
+      'Brighter offers Even / Dramatic; a ceiling Roomier and the new take offer none');
+    for (const [refine, rule] of [['height', (rw, rh) => rw <= rh], ['wall', (rw, rh) => rh <= rw]]) {
+      let bad = 0, n = 0;
+      for (const id of ['roomy', 'bright-roomy']) for (let seed = 1; seed <= 3; seed++) {
+        const r = search({ state: lived, wallId: 'east', cell: cell(id), seed, amount: 6, refine });
+        for (const o of r.top) {
+          n++;
+          if (!rule(Math.abs(o.ph.d) / r.spec.L0, Math.abs(o.ph.h - r.spec.h0) / r.spec.h0)) bad++;
+        }
+        if (r.refine !== refine || r.top[0].match < 0.8) bad++;
+      }
+      ok(bad === 0, `"${refine}": every option makes the space mostly that way, and still hits the feel (${bad} of ${n} off)`);
+    }
+    const r = search({ state: lived, wallId: 'east', cell: cell('bright'), seed: 1, refine: 'height' });
+    ok(r.refine === null, 'a refinement the pick does not offer is ignored');
+    const spread = (o) => (o.ph.windows.length ? (o.ph.windows.at(-1).u1 - o.ph.windows[0].u0) / r.spec.len : 0);
+    const mean = (refine) => {
+      let s = 0;
+      for (let seed = 1; seed <= 3; seed++) for (const o of search({ state: lived, wallId: 'east', cell: cell('bright'), seed, amount: 6, refine }).top) s += spread(o);
+      return s / 9;
+    };
+    const ev = mean('even'), dr = mean('dramatic');
+    ok(ev > dr + 0.1, `Even spreads the windows out more than Dramatic (${ev.toFixed(2)} vs ${dr.toFixed(2)} of the wall)`);
+    const counts = (refine) => search({ state: lived, wallId: 'east', cell: cell('bright'), seed: 2, amount: 6, refine }).top.map((o) => o.ph.windows.length);
+    ok(counts('even').every((n) => n >= 2) && counts('dramatic').every((n) => n === 1),
+      `Even lights from several openings, Dramatic from one (${counts('even').join(', ')} vs ${counts('dramatic').join(', ')} windows)`);
+    ok(cellTitle(cell('roomy'), 'height') === 'Roomier · taller' && cellTitle(cell('cozy'), 'wall') === 'Cozier · closer', 'the history title carries the "how"');
+  }
+
+  section('Feel dial: the ghost runs through the pointer');
+  {
+    const reach = new Float32Array(RES).map((_, i) => 0.2 + 0.6 * Math.max(0, Math.cos((2 * Math.PI * i) / RES - Math.PI / 4)) ** 2);
+    const R = (v) => DIAL_R.ZERO + v * (DIAL_R.MAX - DIAL_R.ZERO);
+    let worst = 0, far = 0;
+    for (const c of CELLS) {
+      if (!c.light && !c.space) continue;
+      const k = Math.round(((Math.atan2(c.space, c.light) / (2 * Math.PI)) * RES + RES)) % RES;
+      for (const rho of [DIAL_R.IN, 0.3, 0.5, 0.7, DIAL_R.MAX]) {
+        const g = ghostReach(reach, c, null, rho);
+        for (let j = -RES / 16; j <= RES / 16; j++) worst = Math.max(worst, Math.abs(R(g[(k + j + RES) % RES]) - rho)); // across the sector
+        const away = (k + RES / 2) % RES; // the opposite side keeps its shape
+        far = Math.max(far, Math.abs(g[away] - reach[away]));
+      }
+    }
+    ok(worst < 1e-5, `across the hovered sector the ghost is the amount arc, in or out (off by ${worst.toExponential(1)} dial units)`);
+    ok(far < 1e-6, 'opposite the pick the ghost is the current contour');
+    ok(GHOST_LO * (DIAL_R.MAX - DIAL_R.ZERO) + DIAL_R.ZERO <= DIAL_R.IN + 1e-9, 'the ghost can come in to the hollow (amount 1)');
+    const tipAt = (a) => R(ghostReach(reach, cell('bright'), a)[0]);
+    ok(Math.abs(tipAt(1) - amountRadius(1)) < 1e-6 && Math.abs(tipAt(7.3) - amountRadius(7.3)) < 1e-6, 'without a radius it sits on the amount ring, continuously');
+  }
+
+  section('Feel dial: captions');
+  {
+    const spec = makeSpec(createState(), 'north');
+    ok(caption(spec, { d: 0.15, h: spec.h0, windows: [] }) === 'Pushed out 0.15 m · solid wall', 'a 15 cm move reads "0.15 m", not "0.1 m"');
+  }
+}
+// ======================================================= feel dial: picks change only what they ask (end)
 
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

@@ -25,6 +25,8 @@ export class LookControls extends EventTarget {
     this.drag = null;
     // Walkable area; follows the room as walls move (set by main.js).
     this.bounds = { x0: -ROOM.width / 2, x1: ROOM.width / 2, z0: -ROOM.depth / 2, z1: ROOM.depth / 2 };
+    // Optional (p, d, dt) => p: replaces the clamp to `bounds` (main.js wires the walkable world).
+    this.walk = null;
 
     camera.position.set(0, EYE_HEIGHT, 1.2);
     camera.rotation.order = 'YXZ';
@@ -48,10 +50,11 @@ export class LookControls extends EventTarget {
     this.#clampPitch();
   }
 
-  reset() {
+  /** Face north again, standing 1.2 m south of (cx, cz) (the room's centre; the origin by default). */
+  reset(cx = 0, cz = 0) {
     this.targetYaw = 0;
     this.targetPitch = 0;
-    this.camera.position.set(0, EYE_HEIGHT, 1.2);
+    this.camera.position.set(cx, EYE_HEIGHT, cz + 1.2);
   }
 
   #down(e) {
@@ -137,6 +140,12 @@ export class LookControls extends EventTarget {
     this.velocity.lerp(input.multiplyScalar(speed), accel);
 
     const p = this.camera.position;
+    if (this.walk) {
+      // The walkable world (world.js): collisions, doorways, switching rooms.
+      const q = this.walk({ x: p.x, z: p.z }, { x: this.velocity.x * dt, z: this.velocity.z * dt }, dt);
+      p.set(q.x, EYE_HEIGHT, q.z);
+      return;
+    }
     p.addScaledVector(this.velocity, dt);
     // Stay inside the room. If a wall moves in past you, glide back inside.
     const b = this.bounds;

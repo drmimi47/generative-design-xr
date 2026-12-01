@@ -13,23 +13,49 @@ export class Design {
     this.undoStack = [];
     this.history = [];
     this.onChange = null; // (state, reason) => void
+    // (next, previous) => the state to keep: the walkable world (world.js)
+    // syncs shared walls with the neighbours here and sets state.env.
+    this.prepare = null;
+    // (state) => may the room go back to this state? (world.js: not into a neighbour)
+    this.canRestore = null;
   }
 
   commit(next, entry = null) {
     this.undoStack.push({ state: this.state, entry });
-    this.state = next;
+    const prev = this.state;
+    this.state = this.prepare ? this.prepare(next, prev) : next;
     if (entry) this.history.push(entry);
     this.onChange?.(this.state, entry ? 'approve' : 'edit');
   }
 
-  /** Revert the last approval or edge edit. Returns what was undone (its history entry). */
+  /**
+   * Revert the last approval or edge edit. Returns what was undone (its
+   * history entry), null if there is nothing to undo, or { blocked: true }
+   * when the older room would run into a room built next to it since.
+   */
   undo() {
-    const last = this.undoStack.pop();
+    const last = this.undoStack.at(-1);
     if (!last) return null;
-    this.state = last.state;
+    if (this.canRestore && !this.canRestore(last.state)) return { blocked: true };
+    this.undoStack.pop();
+    const prev = this.state;
+    this.state = this.prepare ? this.prepare(last.state, prev) : last.state;
     if (last.entry) this.history.pop();
     this.onChange?.(this.state, 'undo');
     return last.entry || { kind: 'edit' };
+  }
+
+  /**
+   * Work on another room of the world (world.js): its state, undo stack and
+   * history come in, this room's go out (returned). No onChange: the caller
+   * rebuilds the view.
+   */
+  swap(room) {
+    const out = { state: this.state, undoStack: this.undoStack, history: this.history };
+    this.state = room.state;
+    this.undoStack = room.undoStack;
+    this.history = room.history;
+    return out;
   }
 
   // ------------------------------------------------------------ exchange
@@ -114,7 +140,7 @@ export class Design {
           width: round(o.x1 - o.x0), depth: round(o.z1 - o.z0), type: o.type || 'skylight',
         })),
       },
-      state: this.state,
+      state: withoutEnv(this.state),
       history: this.history,
     };
   }
@@ -123,4 +149,11 @@ export class Design {
     link.send(this.openingsMessage());
     link.send(this.designMessage());
   }
+}
+
+/** The state as it always was (no world neighbours), for the exchange files. */
+function withoutEnv(state) {
+  if (!state.env) return state;
+  const { env, ...rest } = state; // eslint-disable-line no-unused-vars
+  return rest;
 }

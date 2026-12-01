@@ -243,28 +243,39 @@ export function leaning([l, s], threshold = 0.16) {
   return CELLS.find((c) => c.light === dir[0] && c.space === dir[1]);
 }
 
-export const leaningTitle = (mean) => {
-  const c = leaning(mean);
-  return c ? cellLines(c).join(' · ') : 'Neutral';
-};
-
 /** Angle of a pad cell on the dial (radians, Brighter = 0, Roomier = pi / 2). */
 export const cellAngle = (c) => Math.atan2(c.space, c.light);
 
 /**
- * The dashed ghost on the pad: a lobe toward a feel whose tip reaches the
- * radius of the chosen amount (where you point), on top of the current reach.
- * It never pulls the contour in; the centre cell has no lobe.
+ * Lowest reach the ghost can show: its tip may come in to the hollow (amount
+ * 1 sits just outside it, well inside the neutral ring). feelDial.js stores
+ * the ghost row with this offset.
  */
-export function ghostReach(reach, cell, amount = AMOUNT.default) {
+export const GHOST_LO = (DIAL_R.IN - DIAL_R.ZERO) / (DIAL_R.MAX - DIAL_R.ZERO);
+const SECTOR = Math.PI / 8; // half a pad sector
+const BLEND = Math.PI / 6; // how far past the sector the ghost eases back into the contour
+
+/**
+ * The dashed ghost on the pad: the request drawn on the dial. Across the
+ * hovered sector it IS the amount arc (its reach there is exactly the radius
+ * you point at, `rho` in dial units, or the radius of `amount`), so it moves
+ * with the pointer continuously, in or out, even inside the current colour;
+ * past the sector's edges it eases back into the current contour (`reach`),
+ * so everything the pick doesn't ask about keeps its shape. The centre cell
+ * has no lobe.
+ */
+export function ghostReach(reach, cell, amount = AMOUNT.default, rho = null) {
   const out = Float32Array.from(reach);
   if (!cell.light && !cell.space) return out;
   const a = cellAngle(cell);
-  const tip = Math.min(1, Math.max(0, (amountRadius(amount) - DIAL_R.ZERO) / (DIAL_R.MAX - DIAL_R.ZERO)));
-  const base = reach[((Math.round((a / TWO_PI) * RES) % RES) + RES) % RES];
+  const r = Math.min(DIAL_R.MAX, Math.max(DIAL_R.IN, rho ?? amountRadius(amount)));
+  const tip = (r - DIAL_R.ZERO) / (DIAL_R.MAX - DIAL_R.ZERO);
   for (let i = 0; i < RES; i++) {
-    const lobe = Math.exp(KAPPA * (Math.cos((TWO_PI * i) / RES - a) - 1));
-    out[i] = Math.min(1, Math.max(reach[i], reach[i] + (tip - base) * lobe));
+    const t = (TWO_PI * i) / RES - a;
+    const off = Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) - SECTOR;
+    const x = off <= 1e-6 ? 0 : Math.min(1, off / BLEND);
+    const w = 1 - x * x * (3 - 2 * x); // 1 across the sector, smooth to 0 past it
+    out[i] = reach[i] + (tip - reach[i]) * w;
   }
   return out;
 }

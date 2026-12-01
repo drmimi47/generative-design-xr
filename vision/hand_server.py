@@ -10,15 +10,16 @@ Streams to every connected viewer:
     binary JPEG bytes               small mirrored camera preview for the HUD
 
 Receives from the viewer:
-    {"type": "select", ...}         an area of interest picked in the room.
-                                    Written to exchange/selection.json so that
-                                    Grasshopper can pick it up.
     {"type": "openings", ...}       every committed window / doorway, written
                                     to exchange/openings.json.
     {"type": "design", ...}         the full design state (room bounds, walls,
                                     built/ghost flags) plus the history of
                                     feel-driven searches, written to
                                     exchange/design.json.
+    {"type": "world", ...}          every room of the walkable world, in place
+                                    (not re-centred), written to
+                                    exchange/world.json. Optional: openings /
+                                    design still carry the room you stand in.
     {"type": "camera", "on": bool}  turn the webcam on / off (viewer key C).
                                     The camera is off until a viewer asks for
                                     it (or --camera-on), and goes off again
@@ -381,11 +382,6 @@ def write_exchange(name: str, msg: dict) -> Path:
     return target
 
 
-def write_selection(msg: dict) -> None:
-    target = write_exchange("selection.json", msg)
-    log(f"selection -> {msg.get('surface')} uv={msg.get('uv')} written to {target.name}")
-
-
 def write_openings(msg: dict) -> None:
     target = write_exchange("openings.json", msg)
     items = msg.get("openings") or []
@@ -418,12 +414,12 @@ async def main(args: argparse.Namespace) -> None:
                     msg = json.loads(raw)
                 except json.JSONDecodeError:
                     continue
-                if msg.get("type") == "select":
-                    write_selection(msg)
-                elif msg.get("type") == "openings":
+                if msg.get("type") == "openings":
                     write_openings(msg)
                 elif msg.get("type") == "design":
                     write_design(msg)
+                elif msg.get("type") == "world":
+                    write_exchange("world.json", msg)
                 elif msg.get("type") == "camera":
                     tracker.set_wanted(bool(msg.get("on")))
         finally:

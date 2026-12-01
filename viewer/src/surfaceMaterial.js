@@ -6,14 +6,12 @@ export { daylightUniforms };
 export const MAX_WINDOWS = MAX_OPEN;
 
 /**
- * Shared uniforms: every surface reads the same hover / selection points so
+ * Shared uniforms: every surface reads the same hover point so
  * the measurement grid flows naturally across corners (3D distance falloff).
  */
 export const surfaceUniforms = {
   uHover: { value: new THREE.Vector3() },
   uHoverAmt: { value: 0 },
-  uSelect: { value: new THREE.Vector3() },
-  uSelectAmt: { value: 0 },
   // UI chrome is colourless now: the measurement grid reveal is white.
   uAccent: { value: new THREE.Color(1, 1, 1) },
   // ---- projected reticle (laser.js drives these; see ringMark below) ----
@@ -23,6 +21,8 @@ export const surfaceUniforms = {
   uRingAmt: { value: 0 },      // 0..1 visibility
   uPulseAng: { value: 0.05 },  // select pulse: expanding ring
   uPulseAmt: { value: 0 },
+  // ---- see-through near walls (walk-through world; main.js eases it on / off) ----
+  uSeeOn: { value: 0 },
   uLinePR: lineUniforms.uLinePR, // buffer px per CSS px (ui/lines.js): ring + grid widths
   // ---- end projected reticle ----
 };
@@ -69,12 +69,12 @@ const FRAG = /* glsl */ `
   varying vec3 vNormal;
   varying float vOpen;
   uniform vec3 uHover; uniform float uHoverAmt;
-  uniform vec3 uSelect; uniform float uSelectAmt;
   uniform vec3 uAccent;
   uniform vec3 uOrigin; uniform vec3 uAxisU; uniform vec3 uAxisV;
   uniform vec2 uSize; uniform float uGhost; uniform float uBaseGrid;
   uniform vec3 uColor; uniform vec3 uNormal; uniform int uFace;
   uniform float uGloss; uniform vec3 uWallAlbedo;
+  uniform float uPresence; uniform float uSee; uniform float uSeeOn;
   // ---- projected reticle (laser.js) ----
   uniform vec3 uRingEye; uniform vec3 uRingDir;
   uniform float uRingAng; uniform float uRingAmt;
@@ -132,22 +132,42 @@ const FRAG = /* glsl */ `
     return 1.0 - smoothstep(0.0, w * 1.6, abs(v - level));
   }
 
+  // See-through: walking up to a wall, a soft oval around the point of the
+  // wall nearest to you clears (more the closer you are), so the next room
+  // shows through and invites you on. Organic like the dial's gradient: a
+  // gaussian oval, slowly warped by smooth noise (no hard edge, no flicker).
+  // Computed from the camera on every surface that has it (this room's and
+  // the neighbours' walls alike), so it never jumps when you change rooms.
+  float seeThrough(vec3 p) {
+    vec3 rel = cameraPosition - uOrigin;
+    float cu = dot(rel, uAxisU);
+    float u = clamp(cu, 0.0, uSize.x);
+    float dist = length(vec2(dot(rel, uNormal), cu - u)); // you -> the wall, on the plan
+    float near = 1.0 - smoothstep(0.3, 2.6, dist);
+    if (near <= 0.0) return 0.0;
+    near = near * near * (3.0 - 2.0 * near);
+    vec3 q = p - uOrigin;
+    vec2 at = vec2(dot(q, uAxisU), dot(q, uAxisV));
+    vec2 c = vec2(u, clamp(cameraPosition.y - 0.2, 0.0, uSize.y));
+    vec2 d = (at - c) / (vec2(0.85, 1.15) * (0.75 + 0.45 * near));
+    float w = vnoise(at * 1.1 + vec2(uTime * 0.06, -uTime * 0.045)) - 0.5;
+    return near * exp(-1.6 * dot(d, d) * (1.0 + 0.45 * w));
+  }
+
   void main() {
     vec3 p = vWorldPos;
     vec3 rel = p - uOrigin;
     vec2 suv = vec2(dot(rel, uAxisU), dot(rel, uAxisV));
     float aa = min(length(fwidth(p)), 0.05) * 0.7;
 
-    // Measurement grid around the laser / selection.
+    // Measurement grid around the laser.
     // Both hairlines; the metre lines read by strength, not weight.
     float minor = gridLine(suv, 0.25, LINE_HAIR);
     float major = gridLine(suv, 1.0, LINE_HAIR);
     float g = max(minor * 0.6, major);
     float dh = distance(p, uHover);
     float hover = uHoverAmt * (1.0 - smoothstep(0.35, 1.6, dh));
-    float ds = distance(p, uSelect);
-    float sel = uSelectAmt * (1.0 - smoothstep(0.25, 1.1, ds));
-    float reveal = max(hover, sel * 0.75);
+    float reveal = hover;
 
     // Material: none on purpose ("arctic" model look, like Rhino / 3ds Max).
     // One plain matte albedo, so the space reads as form and light, not as
@@ -161,11 +181,20 @@ const FRAG = /* glsl */ `
       vec3 n = normalize(vNormal);
       int k = int(floor(vOpen + 0.5));
       bool own = vOpen > -0.5 && k < uOpCount;
-      // A reveal sees the sky through its own outer aperture (the glass).
-      df = own ? 100.0 * uTau * vfRect(p + n * 0.002, n, opFace(k), uOpOut[k], faceT(opFace(k))) : (n.y > 0.5 ? 100.0 : 45.0);
-      df += uIRC;
-      float sun = own ? sunReveal(p + n * 0.002, k, aa) : uSunAmt;
-      float ao = 1.0, open = 0.0;
+      float sun, ao = 1.0, open = 0.0;
+      if (vOpen < -2.5) {
+        // A wall's inner face carried on past the corner: lit as that wall is
+        // (its sky through the room's openings, its sun patches, the corner's AO).
+        df = 100.0 * uTau * skyView(p + n * 0.002, n, uFace) + uIRC;
+        sun = sunAt(p + n * 0.002, aa);
+        ao = edgeAO(0.0);
+        open = openSky(p + n * 0.002, n, uFace);
+      } else {
+        // A reveal sees the sky through its own outer aperture (the glass).
+        df = own ? 100.0 * uTau * vfRect(p + n * 0.002, n, opFace(k), uOpOut[k], faceT(opFace(k))) : (n.y > 0.5 ? 100.0 : 45.0);
+        df += uIRC;
+        sun = own ? sunReveal(p + n * 0.002, k, aa) : uSunAmt;
+      }
       #elif defined(FLOOR)
       vec3 n = vec3(0.0, 1.0, 0.0);
       df = daylightAt(vec3(p.x, uWorkPlane, p.z));
@@ -182,23 +211,28 @@ const FRAG = /* glsl */ `
       float E = (uAmbBase + uSkyE * (df * 0.01 + uGhostSky * open) + uBounce) * ao;
       col = albedo * (E + sun * max(dot(n, uSunDir), 0.0) * uSunE);
 
-      // Matte everywhere: no floor reflection (it mirrored the half-ghost wall
-      // under design and made the floor look see-through).
+      // Matte everywhere: no floor reflection (it mirrored ghost walls and
+      // made the floor look see-through).
     }
 
     // permanent faint grid (floor)
     col *= 1.0 - uBaseGrid * major;
-    // revealed grid (white hairlines, like the rest of the UI) + a soft lift
-    // of the selected area
+    // revealed grid (white hairlines, like the rest of the UI)
     col = mix(col, uAccent * 0.45, g * reveal * 0.28);
-    col += uAccent * 0.03 * sel * (1.0 - smoothstep(0.0, 0.9, ds));
 
-    // Ghost: an unbuilt surface reads as a faint, cool translucent plane.
-    float ghostGrid = max(minor * 0.3, major * 0.75);
-    // Eased, so a half-ghost (the surface under design) stays mostly built
-    // and dark, and its openings read as light.
-    col = mix(col, vec3(0.42, 0.47, 0.54), uGhost * uGhost);
-    float alpha = mix(1.0, 0.13 + ghostGrid * 0.22 + g * reveal * 0.5, smoothstep(0.2, 1.0, uGhost));
+    // Ghost: an unbuilt surface reads as a light white veil with a fine cool
+    // grid: the room's boundary, easy to see and walk through. Near a wall you
+    // walk up to, a soft oval of it clears (see seeThrough); a built wall only
+    // thins a little there (it still reads as built).
+    float see = uSee * uSeeOn > 0.0 ? uSee * uSeeOn * seeThrough(p) : 0.0;
+    float ghostGrid = max(minor * 0.35, major);
+    float aGrid = (ghostGrid * 0.15 + g * reveal * 0.5) * (1.0 - 0.85 * see);
+    float aVeil = 0.1 * (1.0 - 0.92 * see);
+    float aGhost = aGrid + aVeil * (1.0 - aGrid);
+    vec3 cGhost = (vec3(0.42, 0.47, 0.54) * aGrid + vec3(0.93, 0.95, 0.97) * aVeil * (1.0 - aGrid)) / max(aGhost, 1e-4);
+    // Eased, so a surface solidifying (approved) firms up early.
+    col = mix(col, cGhost, uGhost * uGhost);
+    float alpha = mix(1.0 - 0.4 * see * see, aGhost, smoothstep(0.2, 1.0, uGhost));
 
     gl_FragColor = vec4(col, alpha);
     #include <tonemapping_fragment>
@@ -221,6 +255,7 @@ const FRAG = /* glsl */ `
       gl_FragColor.a = max(gl_FragColor.a, max(lit, 0.12 * m.z));
     }
     // ---- end projected reticle ----
+    gl_FragColor.a *= uPresence; // a room next door still fading in (worldLight.js)
   }
 `;
 
@@ -229,8 +264,14 @@ const KIND_DEFINE = { floor: 'FLOOR', wall: 'WALL', ceiling: 'CEILING', reveal: 
 /**
  * kind: 'floor' | 'wall' | 'ceiling' | 'reveal'; face: 0..4 (see sunlight.js),
  * so a wall does not "see" its own openings.
+ *   daylight   the room's daylight uniforms (another room: createDaylightUniforms)
+ *   see        this surface clears near you (walls and their reveals)
+ *   pointable  the laser reticle and measurement grid show on it (the room you are in)
  */
-export function createSurfaceMaterial({ color, kind = 'wall', face = -1, baseGrid = 0, transparent = false, gloss = 0 }) {
+export function createSurfaceMaterial({
+  color, kind = 'wall', face = -1, baseGrid = 0, transparent = false, gloss = 0,
+  daylight = daylightUniforms, see = false, pointable = true,
+}) {
   const local = {
     uOrigin: { value: new THREE.Vector3() },
     uAxisU: { value: new THREE.Vector3(1, 0, 0) },
@@ -243,9 +284,13 @@ export function createSurfaceMaterial({ color, kind = 'wall', face = -1, baseGri
     uFace: { value: face },
     uGloss: { value: gloss },
     uWallAlbedo: { value: new THREE.Color(0.5, 0.5, 0.5) },
+    uPresence: { value: 1 },
+    uSee: { value: see ? 1 : 0 },
   };
+  // A room next door is not pointed at: no reticle or grid on it.
+  if (!pointable) Object.assign(local, { uRingAmt: { value: 0 }, uPulseAmt: { value: 0 }, uHoverAmt: { value: 0 } });
   const mat = new THREE.ShaderMaterial({
-    uniforms: { ...surfaceUniforms, ...daylightUniforms, ...local },
+    uniforms: { ...surfaceUniforms, ...daylight, ...local },
     vertexShader: VERT,
     fragmentShader: FRAG,
     defines: { [KIND_DEFINE[kind]]: '' },

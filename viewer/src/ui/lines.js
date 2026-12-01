@@ -146,11 +146,3 @@ export function loopSegments(points) {
   }
   return out;
 }
-export function circleSegments(r, n = 48) {
-  const pts = [];
-  for (let i = 0; i < n; i++) {
-    const t = (i / n) * Math.PI * 2;
-    pts.push([Math.cos(t) * r, Math.sin(t) * r, 0]);
-  }
-  return loopSegments(pts);
-}

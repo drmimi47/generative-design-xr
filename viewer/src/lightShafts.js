@@ -48,6 +48,31 @@ const SHAFT_FRAG = /* glsl */ `
   ${COMMON}
   uniform vec3 uColor; uniform float uDensity; uniform float uFade; uniform float uTime; uniform float uDust; uniform int uSteps;
   varying vec3 vW;
+  #ifdef NEIGHBOUR
+  // A room next door, seen from the room you are in: the volume's front faces
+  // are depth-tested against everything in between, and the light only shows
+  // where your line of sight enters the room through an opening or an unbuilt
+  // face (never through its solid walls).
+  uniform int uOpCount; uniform vec4 uOpInfo[${MAX_OPEN}]; uniform vec4 uOpIn[${MAX_OPEN}]; uniform float uFaceGhost[5];
+  bool seenInto(vec3 C, vec3 R) {
+    float te = -1e9; int f = -1;
+    if (abs(R.x) > 1e-6) { float t = ((R.x > 0.0 ? uRoom.x : uRoom.y) - C.x) / R.x; if (t > te) { te = t; f = R.x > 0.0 ? 3 : 1; } }
+    if (abs(R.z) > 1e-6) { float t = ((R.z > 0.0 ? uRoom.z : uRoom.w) - C.z) / R.z; if (t > te) { te = t; f = R.z > 0.0 ? 0 : 2; } }
+    if (abs(R.y) > 1e-6) { float t = ((R.y > 0.0 ? 0.0 : uH) - C.y) / R.y; if (t > te) { te = t; f = R.y > 0.0 ? 5 : 4; } }
+    if (te <= 0.0) return true; // inside
+    if (f == 5) return false;   // from below the floor
+    if (uFaceGhost[f] > 0.5) return true;
+    vec3 q = C + R * te;
+    vec2 c = f == 4 ? q.xz : (f == 1 || f == 3) ? q.zy : q.xy;
+    for (int i = 0; i < ${MAX_OPEN}; i++) {
+      if (i >= uOpCount) break;
+      if (int(uOpInfo[i].x + 0.5) != f) continue;
+      vec4 r = uOpIn[i];
+      if (c.x > r.x && c.x < r.y && c.y > r.z && c.y < r.w) return true;
+    }
+    return false;
+  }
+  #endif
   float hash12(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
     p3 += dot(p3, p3.yzx + 33.33);
@@ -67,6 +92,10 @@ const SHAFT_FRAG = /* glsl */ `
   void main() {
     vec3 C = cameraPosition;
     vec3 R = vW - C;
+    #ifdef NEIGHBOUR
+    R = normalize(R) * 80.0; // vW is on a front face: march on through the room
+    if (!seenInto(C, R)) discard;
+    #endif
     float t0 = 0.0, t1 = 1.0;
     vec3 c0 = shaftCoords(C), c1 = shaftCoords(C + R) - c0;
     slab(c0.x, c1.x, 0.0, uRect.x, t0, t1);
@@ -160,23 +189,43 @@ function uniforms() {
   };
 }
 
+/** Is p inside a light volume (the aperture P + a A + b B swept along D for L), with a margin? */
+function insideBox({ P, A, B, N, D, w, h, L }, p, m = 0.08) {
+  const dx = p.x - P.x, dy = p.y - P.y, dz = p.z - P.z;
+  const l = (dx * N.x + dy * N.y + dz * N.z) / (D.x * N.x + D.y * N.y + D.z * N.z);
+  const qx = dx - D.x * l, qy = dy - D.y * l, qz = dz - D.z * l;
+  const a = qx * A.x + qy * A.y + qz * A.z, b = qx * B.x + qy * B.y + qz * B.z;
+  return l > -m && l < L + m && a > -m && a < w + m && b > -m && b < h + m;
+}
+
 const BOX = [0, 2, 1, 0, 3, 2, 4, 5, 6, 4, 6, 7, 0, 1, 5, 0, 5, 4, 1, 2, 6, 1, 6, 5, 2, 3, 7, 2, 7, 6, 3, 0, 4, 3, 4, 7];
 const BOX_FLIP = BOX.map((_, i) => BOX[i - (i % 3) + (2 - (i % 3))]);
 
 export class LightShafts {
-  constructor(parent) {
+  /**
+   *   daylight   the room's daylight uniforms (sunlight.js)
+   *   neighbour  a room next door (worldLight.js): its light is always fully
+   *              there, follows the light toggle of the room you are in, and
+   *              is hidden by whatever stands between you and it
+   */
+  constructor(parent, { daylight = daylightUniforms, neighbour = false } = {}) {
     this.group = new THREE.Group();
     this.group.name = 'light-shafts';
     parent.add(this.group);
+    this.daylight = daylight;
+    this.neighbour = neighbour;
     this.enabled = true;
     this.fade = 1;
+    this.presence = 1; // a room next door still fading in
     this.slots = [];
     this.seen = new Map(); // opening signature -> grow 0..1 (so known openings don't re-grow)
     for (let i = 0; i < MAX_OPEN; i++) {
       const u = uniforms();
+      if (neighbour) Object.assign(u, { uOpCount: daylight.uOpCount, uOpInfo: daylight.uOpInfo, uOpIn: daylight.uOpIn, uFaceGhost: daylight.uFaceGhost });
       const shaft = new THREE.Mesh(new THREE.BufferGeometry(), new THREE.ShaderMaterial({
         uniforms: u, vertexShader: VERT, fragmentShader: SHAFT_FRAG,
-        ...SCREEN, depthTest: false, side: THREE.BackSide,
+        ...SCREEN,
+        ...(neighbour ? { depthTest: true, side: THREE.FrontSide, defines: { NEIGHBOUR: '' } } : { depthTest: false, side: THREE.BackSide }),
       }));
       shaft.renderOrder = 6;
       shaft.frustumCulled = false;
@@ -193,7 +242,7 @@ export class LightShafts {
     const g = new THREE.BufferGeometry();
     g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
     g.setAttribute('aSeed', new THREE.BufferAttribute(seed, 4));
-    const mu = { ...daylightUniforms, uPx: { value: 1 } };
+    const mu = { ...daylight, uPx: { value: 1 } };
     this.motes = new THREE.Points(g, new THREE.ShaderMaterial({
       uniforms: mu, vertexShader: MOTE_VERT, fragmentShader: MOTE_FRAG, ...SCREEN,
     }));
@@ -208,7 +257,8 @@ export class LightShafts {
     const { x0, x1, z0, z1 } = state.bounds;
     const H = state.height;
     const next = new Map();
-    const reach = daylightUniforms.uOpInfo.value;
+    const reach = this.daylight.uOpInfo.value;
+    if (this.neighbour) steady = true; // a room next door shows its light as it is
     this.slots.forEach((s, i) => {
       const ap = aps[i];
       s.active = !!ap;
@@ -239,6 +289,7 @@ export class LightShafts {
       const e = 1 - (1 - grow) ** 3;
       const u = s.u;
       const P = faceToWorld(state, f, r[0], r[2], 0);
+      s.box = { P, A: ax.a, B: ax.b, N, D, w, h, L };
       u.uP.value.copy(P);
       u.uU.value.copy(ax.a);
       u.uV.value.copy(ax.b);
@@ -267,12 +318,27 @@ export class LightShafts {
 
   tick(dt) {
     const k = dt / GROW;
-    this.fade += ((this.enabled ? 1 : 0) - this.fade) * (1 - Math.exp(-dt * 6));
-    if (Math.abs((this.enabled ? 1 : 0) - this.fade) < 1e-3) this.fade = this.enabled ? 1 : 0;
-    daylightUniforms.uSunAmt.value = this.fade;
-    const reach = daylightUniforms.uOpInfo.value;
+    if (this.neighbour) this.fade = this.daylight.uSunAmt.value; // the room you are in sets it
+    else {
+      this.fade += ((this.enabled ? 1 : 0) - this.fade) * (1 - Math.exp(-dt * 6));
+      if (Math.abs((this.enabled ? 1 : 0) - this.fade) < 1e-3) this.fade = this.enabled ? 1 : 0;
+      this.daylight.uSunAmt.value = this.fade;
+    }
+    const reach = this.daylight.uOpInfo.value;
     for (const s of this.slots) {
       if (!s.sig) continue;
+      // A room next door: its light's volume may reach out through an unbuilt wall to
+      // where you stand. From inside it, draw its far side instead (no depth test: it is
+      // checked against the room's faces in the shader).
+      if (this.neighbour && this.eye && s.box) {
+        const inside = insideBox(s.box, this.eye);
+        const m = s.shaft.material;
+        if (m.userData.inside !== inside) {
+          m.userData.inside = inside;
+          m.side = inside ? THREE.BackSide : THREE.FrontSide;
+          m.depthTest = !inside;
+        }
+      }
       if (s.grow < 1) {
         s.grow = Math.min(1, s.grow + k);
         this.seen.set(s.sig, s.grow);
@@ -281,13 +347,9 @@ export class LightShafts {
         s.u.uRect.value.z = s.L * e;
         if (s.index < reach.length) reach[s.index].y = s.grow < 1 ? s.L * e : 1e4;
       }
-      s.u.uFade.value = this.fade;
-      s.shaft.visible = s.active && this.fade > 0.01;
+      s.u.uFade.value = this.fade * this.presence;
+      s.shaft.visible = s.active && this.fade * this.presence > 0.01;
     }
-    this.motes.visible = this.fade > 0.01;
-  }
-
-  setEnabled(on) {
-    this.enabled = on;
+    this.motes.visible = this.fade * this.presence > 0.01;
   }
 }

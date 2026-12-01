@@ -1,32 +1,31 @@
 // Styles + fonts are linked from index.html (render-blocking) so the page never
 // paints unstyled while this module loads.
 import * as THREE from 'three';
-import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
-import { GTAOPass } from 'three/examples/jsm/postprocessing/GTAOPass.js';
-import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
 import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 
-import { VISION_URL, toRhino, round, fieldOfView } from './config.js';
+import { VISION_URL, fieldOfView } from './config.js';
 import { RoomView } from './room.js';
 import { LookControls } from './look.js';
 import { HandLink } from './handLink.js';
 import { PointerInput } from './pointer.js';
 import { Laser } from './laser.js';
-import { Selection } from './selection.js';
 import { EdgeEditor } from './edgeEdit.js';
 import { Hud } from './hud.js';
 import { Design } from './design.js';
 import { FeelPanel } from './feelPanel.js';
 import { FeelController } from './feel.js';
 import { FacingPointer } from './facing.js';
-import { centre, dims } from './generate/model.js';
+import { World } from './world.js';
+import { WorldView } from './worldView.js';
+import { WorldLight } from './worldLight.js';
+import { surfaceUniforms } from './surfaceMaterial.js';
+import { centre } from './generate/model.js';
+import { feelReference } from './generate/feelField.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
 // mapping in-shader). Corner shading is computed analytically in the surface
-// shader, so no screen-space AO pass is needed. Press O for the heavier
-// "cinematic" GTAO pipeline on a strong GPU.
+// shader, so no screen-space AO pass is needed.
 const stage = document.getElementById('stage');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
 const MAX_PR = Math.min(window.devicePixelRatio, 1.25);
@@ -53,37 +52,6 @@ const aspect0 = window.innerWidth / window.innerHeight;
 const camera = new THREE.PerspectiveCamera(fieldOfView(aspect0), aspect0, 0.03, 60);
 scene.add(camera); // the feel instrument is docked to the camera, so it must be in the scene
 
-// Optional cinematic pipeline (created lazily on first use).
-let composer = null;
-let ao = null;
-function ensureComposer() {
-  if (composer) return;
-  const size = renderer.getDrawingBufferSize(new THREE.Vector2());
-  composer = new EffectComposer(
-    renderer,
-    new THREE.WebGLRenderTarget(size.x, size.y, { samples: 4, type: THREE.HalfFloatType })
-  );
-  composer.addPass(new RenderPass(scene, camera));
-  ao = new GTAOPass(scene, camera, size.x, size.y);
-  ao.updateGtaoMaterial({ radius: 0.6, distanceExponent: 1.4, thickness: 1.5, scale: 1.1, samples: 12 });
-  ao.blendIntensity = 0.9;
-  // The AO prepass draws depth / normals of every visible object; only the
-  // solid room (userData.aoSolid, set by RoomView) may occlude: never the
-  // light volumes, dust, ghosts or the instrument.
-  const aoRender = ao.render.bind(ao);
-  ao.render = (...args) => {
-    const hidden = [];
-    scene.traverseVisible((o) => {
-      if ((o.isMesh || o.isPoints || o.isLine || o.isSprite) && !o.userData.aoSolid) hidden.push(o);
-    });
-    for (const o of hidden) o.visible = false;
-    aoRender(...args);
-    for (const o of hidden) o.visible = true;
-  };
-  composer.addPass(ao);
-  composer.addPass(new OutputPass());
-}
-
 // ---------------------------------------------------------------- world
 // One design state drives everything: the room you see, the walls you can
 // walk to, the HUD readouts, and what Grasshopper builds.
@@ -95,7 +63,6 @@ look.bounds = { ...design.state.bounds };
 const link = new HandLink(VISION_URL);
 const pointer = new PointerInput(link, look, renderer.domElement);
 const laser = new Laser(scene, camera, room.surfaces);
-const selection = new Selection(scene);
 const hud = new Hud(link, pointer);
 const panel = new FeelPanel(camera);
 const feel = new FeelController({ laser, room, design, hud, panel });
@@ -103,21 +70,59 @@ const facing = new FacingPointer(scene, camera, panel, room.surfaces); // outlin
 const edge = new EdgeEditor({ scene, camera, laser, room, design, feel, hud }); // grab an edge, move, click to set
 
 // The dial no longer prints the step (it floats with no text); keep the hook.
-hud.onStep = (text) => panel.setHint(text);
-hud.setStep('Aim at a wall · pinch');
+
+// ------------------------------------------------------- walkable world
+// You can walk out of the room: through a doorway (any opening down to the
+// floor and tall enough) or straight through an unbuilt (ghost) wall. Built
+// walls block. Step into another room and it becomes the one you design;
+// step into open ground and a fresh ghost room appears there, lined up with
+// the wall you crossed (like chunks loading). Untouched ghost rooms vanish
+// once you leave them; rooms you shaped stay. Everything (dial, edges, diff,
+// daylight, undo, Grasshopper) works on the room you stand in. Key G: walk
+// through on / off (off = the classic single room you can't leave).
+const world = new World(design);
+const worldView = new WorldView(scene, world);
+const worldLight = new WorldLight(scene, world); // the rooms next to you, lit like yours (and the cells ahead)
+let walkThrough = true;
+world.rooms[0].ref = feel.ref;
+look.walk = (p, d, dt) => world.walk(p, d, dt, { free: walkThrough && started && !feel.busy && !edge.active });
+world.onSwitch = (rec, { spawned, from }) => {
+  // A different room on screen: rebuild it at once (no fade from the last one's walls).
+  room.diff.clear();
+  room.setFocus(null);
+  room.update(design.state, { steady: true }); // its light was already showing (worldLight.js): no pouring in again
+  room.settle();
+  look.bounds = { ...design.state.bounds };
+  rec.ref ??= feelReference(design.state, camera.position, camera.rotation.y); // "neutral" = this room as you found it
+  feel.ref = rec.ref;
+  feel.facingId = null; // the dial re-reads the wall you face
+  const n = world.rooms.indexOf(rec) + 1;
+  const fromShaped = world.isKept(from) || Object.values(from.state.walls).some((w) => w.locked);
+  if (!spawned) hud.toast(`Room ${n}`);
+  else if (fromShaped) hud.toast('New room · shape it with the dial'); // not for every ghost chunk you cross
+  // Grasshopper builds the room you are in; an untouched ghost room is not sent.
+  if (world.isKept(rec)) design.send(link);
+  link.send(world.worldMessage());
+};
 
 // Every change (approval, edge edit, undo) is rebuilt and sent to the
-// vision server, which writes exchange/openings.json + exchange/design.json.
+// vision server, which writes exchange/openings.json + exchange/design.json
+// (and exchange/world.json: every room).
 design.onChange = (state) => {
   room.update(state, { steady: edge.committing }); // an edge edit's light was already there
   look.bounds = { ...state.bounds };
+  world.checkInside(camera.position); // a wall moved past you: glide back in
   design.send(link);
+  link.send(world.worldMessage());
 };
 
 // Sync on every (re)connect. A freshly loaded page is the empty ghost room, so
 // this also clears Grasshopper / Rhino back to it.
 link.addEventListener('connection', () => {
-  if (link.connected) design.send(link);
+  if (link.connected) {
+    design.send(link);
+    link.send(world.worldMessage());
+  }
 });
 
 function select() {
@@ -132,7 +137,6 @@ function select() {
   if (feel.state === 'searching') return feel.skip();
   // Pointing at an editable edge (it is highlighted): grab it.
   if (!feel.busy && edge.grab()) {
-    selection.clear();
     laser.pulse();
     return;
   }
@@ -148,35 +152,9 @@ function select() {
 
   if (hit.surface.kind === 'wall' || hit.surface.kind === 'ceiling') {
     // A wall or the ceiling opens the feel pad, locked to it.
-    selection.clear();
     return feel.open(hit);
   }
-
-  // Floor: area of interest.
-  selection.set(hit);
-  hud.toast(`${hit.surface.label} · area of interest`);
-  const s = hit.surface;
-  const [cx, cz] = centre(design.state);
-  const P = (v) => toRhino({ x: v.x - cx, y: v.y, z: v.z - cz }); // Grasshopper's room is centred
-  const d = dims(design.state);
-  link.send({
-    type: 'select',
-    surface: s.id,
-    kind: s.kind,
-    uv: [round(hit.u), round(hit.v)],
-    surfaceSize: s.size,
-    point: P(hit.point),
-    normal: toRhino(hit.normal),
-    origin: P(s.origin),
-    axisU: toRhino(s.u),
-    axisV: toRhino(s.v),
-    room: { width: round(d.width), depth: round(d.depth), height: round(d.height) },
-    units: 'm',
-    frame: 'rhino-z-up',
-  });
-}
-function clearSelection() {
-  selection.clear();
+  // The floor does nothing on a click.
 }
 
 /** Edges light up only when nothing else owns the pointer. */
@@ -187,14 +165,12 @@ function edgeHoverAllowed() {
 }
 
 // ------------------------------------------------------------ keyboard
-let cinematic = false;
 window.addEventListener('keydown', (e) => {
   if (!started) return;
   const k = e.key.toLowerCase();
   if (k === 'escape') {
     if (edge.active) edge.cancel();
     else if (feel.busy) feel.cancel();
-    else clearSelection();
   }
   if (k === 'backspace' || k === 'delete') {
     e.preventDefault();
@@ -204,6 +180,7 @@ window.addEventListener('keydown', (e) => {
       const undone = design.undo();
       hud.toast(
         !undone ? 'Nothing to undo' :
+        undone.blocked ? "Can't undo · the room next door is in the way" :
         undone.kind === 'edit' ? `Undid · ${undone.title}` :
         undone.title ? `Undid · ${undone.title} on the ${undone.target === 'ceiling' ? 'ceiling' : `${undone.wall} wall`}` :
         'Undid the last change'
@@ -215,25 +192,17 @@ window.addEventListener('keydown', (e) => {
     hud.toast(link.enabled ? (link.connected ? 'Camera on · raise your hand to point' : 'Camera on · vision server not running') : 'Camera off · mouse mode');
   }
   if (k === 'l') hud.toast(room.toggleDaylightMap() ? 'Daylight map · lines at 2 % and 5 %' : 'Daylight map off');
-  if (k === 'r') look.reset();
-  // Experiments (on by default): compare with and without.
-  if (k === '1') {
-    room.light.setEnabled(!room.light.enabled);
-    room.light.update(room.state);
-    hud.toast(room.light.enabled ? 'Light shafts on · sun from the south-southwest' : 'Light shafts off');
+  if (k === 'r') {
+    const [cx, cz] = centre(design.state);
+    look.reset(cx, cz); // back to the middle of the room you are in
   }
-  if (k === '2') {
-    room.diff.enabled = !room.diff.enabled;
-    hud.toast(room.diff.enabled ? 'Before / after diff on' : 'Before / after diff off');
+  if (k === 'g') {
+    walkThrough = !walkThrough;
+    hud.toast(walkThrough ? 'Walk through on · doorways and unbuilt walls' : 'Walk through off · stay in this room');
   }
   if (k === '3') {
     feel.buildable = !feel.buildable;
     hud.toast(feel.buildable ? 'Buildable rules on · standard sizes, 15 cm module' : 'Buildable rules off · free sizes');
-  }
-  if (k === 'o') {
-    cinematic = !cinematic;
-    if (cinematic) ensureComposer();
-    hud.toast(cinematic ? 'Cinematic mode (GTAO) — needs a strong GPU' : 'Performance mode');
   }
   if (k === ' ' && pointer.source === 'mouse') {
     e.preventDefault();
@@ -278,10 +247,6 @@ function setPixelRatio(pr) {
   pixelRatio = Math.round(THREE.MathUtils.clamp(pr, MIN_PR, MAX_PR) * 100) / 100;
   renderer.setPixelRatio(pixelRatio);
   renderer.setSize(window.innerWidth, window.innerHeight);
-  if (composer) {
-    composer.setPixelRatio(pixelRatio);
-    composer.setSize(window.innerWidth, window.innerHeight);
-  }
 }
 
 function trackPerformance(interval) {
@@ -389,26 +354,33 @@ function frame(now) {
   camera.updateMatrixWorld();
   laser.update(started ? pointer : { ...pointer, mode: 'idle' }, dt, t);
   edge.update(dt, pointer, edgeHoverAllowed()); // hover / drag, from this frame's ray
+  room.diff.pointer = started && laser.hit && !laser.hit.option ? laser.hit.point : null; // pointed-at dimensions light up
   if (pointer.takeSelect()) select(); // raycast above used the exact press position
   // In mouse mode the reticle *is* the cursor.
   renderer.domElement.classList.toggle('reticle-cursor', started && pointer.source === 'mouse' && !!laser.hit);
-  selection.update(dt);
   feel.update(dt);
   facing.update(dt); // after the panel has placed the dial this frame
   room.tick(dt);
+  room.ground.position.set(camera.position.x, room.ground.position.y, camera.position.z); // the plane never ends
+  // The rooms next to you (lit like yours) and the cells ahead, then the rest as massing.
+  const free = walkThrough && started;
+  const lit = worldLight.update(camera.position, { phantoms: free, dt });
+  if (worldLight.applyCells(room)) room.update(room.state, { steady: true }); // walls next to a phantom: shared-wall reveals
+  worldLight.tick(dt, camera.position);
+  worldView.update(camera.position, lit); // the other rooms (only the ones near you are drawn)
+  // Walls clear softly as you walk up to them (not while designing one, or when you can't leave).
+  const see = surfaceUniforms.uSeeOn;
+  see.value += ((free && !feel.busy && !edge.active ? 1 : 0) - see.value) * (1 - Math.exp(-dt * 4));
   hud.update();
 
   // Exposure follows the daylight of the room on screen, gently: the surfaces
   // already brighten with the real daylight, so "Brighter" feels brighter
-  // without washing out the dark, light-sculpted interior. Without the sun
-  // (experiment 1 off) the eye adapts a little more.
+  // without washing out the dark, light-sculpted interior.
   const df = room.metrics?.day.avg ?? 0;
-  const dim = room.light.enabled ? 1.0 : 1.5;
-  const exposure = dim * (1 + 0.22 * THREE.MathUtils.smoothstep(df, 0, 5));
+  const exposure = 1 + 0.22 * THREE.MathUtils.smoothstep(df, 0, 5);
   renderer.toneMappingExposure += (exposure - renderer.toneMappingExposure) * (1 - Math.exp(-dt * 3));
 
-  if (cinematic && composer) composer.render();
-  else renderer.render(scene, camera);
+  renderer.render(scene, camera);
   labels.render(scene, camera);
 }
 requestAnimationFrame(frame);
@@ -424,4 +396,4 @@ window.addEventListener('resize', () => {
 });
 
 // Debug handle for the console.
-window.aai = { scene, camera, link, pointer, laser, selection, design, room, feel, facing, edge, look, renderer, labels, perf, get composer() { return composer; } };
+window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, renderer,labels, perf };

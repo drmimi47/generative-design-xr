@@ -67,12 +67,16 @@ export function idea(spec, ph, focus = 'both') {
   return `${lever}/${kinds}`;
 }
 
+// Metres as a builder would say them: 0.15 -> "0.15", 0.6 -> "0.6", 1.05 -> "1.05"
+// (toFixed(1) read 0.15 as "0.1", a smaller move than the one built).
+const m2 = (x) => String(+x.toFixed(2));
+
 export function caption(spec, ph) {
   const parts = [];
-  if (ph.d >= 0.15) parts.push(`pushed out ${ph.d.toFixed(1)} m`);
-  else if (ph.d <= -0.15) parts.push(`pulled in ${(-ph.d).toFixed(1)} m`);
+  if (ph.d >= 0.149) parts.push(`pushed out ${m2(ph.d)} m`);
+  else if (ph.d <= -0.149) parts.push(`pulled in ${m2(-ph.d)} m`);
   const dh = ph.h - spec.h0;
-  if (spec.heightFree && Math.abs(dh) >= 0.15) parts.push(`${dh > 0 ? 'higher' : 'lower'} ceiling ${ph.h.toFixed(1)} m`);
+  if (spec.heightFree && Math.abs(dh) >= 0.149) parts.push(`${dh > 0 ? 'higher' : 'lower'} ceiling ${m2(ph.h)} m`);
   parts.push(windowsPhrase(ph, spec.fixed.length > 0));
   const text = parts.join(' · ');
   return text[0].toUpperCase() + text.slice(1);

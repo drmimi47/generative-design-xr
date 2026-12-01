@@ -1,5 +1,4 @@
 import * as THREE from 'three';
-import { CSS2DObject } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 import { surfaceUniforms } from './surfaceMaterial.js';
 import { LINE, LINE_GLSL, lineUniforms, syncLines } from './ui/lines.js';
 
@@ -95,10 +94,6 @@ export class Laser {
     this.extraTargets = [];  // in-world buttons (userData.option)
     this.exclusive = false;  // hit ONLY extraTargets (floating panels drawn on top)
     this.overlay = [];       // always tested first (the feel instrument's card)
-    this.showLabel = true;
-    // --- edge editing (edgeEdit.js) ---
-    this.labelOverride = null; // text beside the ring instead of the surface readout ('' = none)
-    // --- end edge editing ---
     this.plane = new THREE.Plane();
 
     // Beam from the hand: one white hairline (regular while pressing).
@@ -127,13 +122,7 @@ export class Laser {
     this.reticleMeshes = [this.ring];
     this.onPanel = null;
 
-    // Surface readout next to the ring: white type, no box.
-    this.labelEl = document.createElement('div');
-    this.labelEl.className = 'reticle-label';
-    this.label = new CSS2DObject(this.labelEl);
-    this.label.center.set(0, 0.5);
-    scene.add(this.label);
-    this.lastLabel = '';
+    // No text beside the ring: the cursor is just the projected circle.
 
     this.proj = new THREE.Vector3();
     this.look = new THREE.Vector3();
@@ -234,7 +223,6 @@ export class Laser {
         m.renderOrder = onPanel ? 90 : 11;
       }
     }
-    const pxPerRad = window.innerHeight / 2 / Math.tan(THREE.MathUtils.degToRad(this.camera.fov) / 2);
     if (this.hit) {
       const { point, normal, distance } = this.hit;
       if (flat) {
@@ -245,20 +233,7 @@ export class Laser {
         this.reticle.scale.setScalar(r);
         this.ring.material.uniforms.uOpacity.value = this.visibleAmt;
       }
-
-      const text = this.labelOverride ?? `${this.hit.surface.label} · u ${this.hit.u.toFixed(2)} · v ${this.hit.v.toFixed(2)}`; // (edge editing: labelOverride)
-      // Beside the ring, on whichever side has room.
-      const left = pointer.x > 0.72;
-      this.label.position.copy(point);
-      this.label.center.set(left ? 1 : 0, 0.5);
-      // (The projected ring can sit a little off the point on a slanted surface.)
-      this.labelEl.style.marginLeft = `${(left ? -1 : 1) * Math.round(ang * pxPerRad * 1.4 + 14)}px`;
-      if (text !== this.lastLabel) {
-        this.labelEl.textContent = text;
-        this.lastLabel = text;
-      }
     }
-    this.labelEl.style.opacity = this.hit && pointer.mode !== 'idle' && this.showLabel && !onPanel ? '1' : '0';
 
     // Beam from the hand to the hit point
     this.beam.visible = !!showBeam;

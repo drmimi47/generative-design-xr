@@ -32,6 +32,18 @@ export const LIMITS = {
 };
 
 export const WORK_PLANE = 0.8; // m, desk height where daylight is measured
+export const WALL_T = 0.3;     // m, wall thickness (the inner face stays on the room bounds)
+
+/**
+ * A room in a walkable world (src/world.js) carries `state.env`, its
+ * neighbours as constraints (generate/world.js envFor):
+ *   maxOut[wall]   how far that wall may move outward before it runs into
+ *                  another room (Infinity when nothing is in the way)
+ *   shared[wall]   true when it is the same wall as a neighbour's: it stays
+ *                  put (so the doorway keeps connecting both rooms)
+ * A lone room has no env: every reader treats that as no constraints.
+ */
+export const envOf = (state) => state.env ?? null;
 
 export function createState({ width = 7.2, depth = 6.0, height = 3.0 } = {}) {
   return {
@@ -69,11 +81,26 @@ export function cloneState(s) {
     const w = s.walls[id];
     walls[id] = { locked: w.locked, openings: w.openings.map((o) => ({ ...o })) };
   }
-  return {
+  const out = {
     bounds: { ...s.bounds }, height: s.height, walls,
     ceiling: { openings: skylightsOf(s).map((o) => ({ ...o })) },
     ceilingLocked: s.ceilingLocked, ceilingBy: s.ceilingBy ?? null,
   };
+  if (s.env) out.env = s.env; // neighbours (read-only, shared)
+  return out;
+}
+
+/**
+ * Clamp a wall's move range [dMin, dMax] by its neighbours (state.env): a
+ * shared wall stays put, any other may move out only until it meets another
+ * room. Staying put (0) stays inside the range.
+ */
+export function envRange(state, id, dMin, dMax) {
+  const env = state.env;
+  if (!env) return { dMin, dMax };
+  if (env.shared?.[id]) return { dMin: 0, dMax: 0 };
+  const out = env.maxOut?.[id];
+  return { dMin, dMax: out == null ? dMax : Math.max(0, Math.min(dMax, out)) };
 }
 
 export function dims(state) {
@@ -173,7 +200,7 @@ export function wallMoveRange(state, id) {
   }
   for (const o of skylightsOf(state)) dMin = Math.max(dMin, f.out < 0 ? b + LIMITS.corner - o[`${k}0`] : o[`${k}1`] + LIMITS.corner - b);
   dMin = Math.min(dMin, 0);
-  return { dMin, dMax: Math.max(LIMITS.dimMax - L0, 0) };
+  return envRange(state, id, dMin, Math.max(LIMITS.dimMax - L0, 0));
 }
 
 export function centre(state) {

@@ -24,7 +24,6 @@ export const WALK_MARGIN = 0.45; // keep the camera this far from the walls
 
 export const VISION_URL = 'ws://127.0.0.1:8765';
 
-export const ACCENT = '#ff5a1f';
 export const INK = '#1c1c1e';
 
 // Three.js is Y-up; Rhino / Grasshopper is Z-up.

@@ -1,11 +1,13 @@
 import * as THREE from 'three';
 import { INK } from './config.js';
 import { WALLS, wallFrame, openingUV } from './generate/model.js';
+import { openingsIn, withSpans } from './generate/world.js';
 import { daylight, space } from './generate/metrics.js';
 import { createSurfaceMaterial, daylightUniforms } from './surfaceMaterial.js';
-import { apertures, setApertures, faceToWorld, FACE_IDS, MAX_OPEN, WALL_T } from './sunlight.js';
+import { apertures, setApertures, faceToWorld, FACE_IDS, MAX_OPEN, WALL_T, ROOF_T } from './sunlight.js';
 import { LightShafts } from './lightShafts.js';
 import { DiffOverlay } from './diffOverlay.js';
+import { LINE, fatSegments, setSegments, setFatOpacity } from './ui/lines.js';
 
 /**
  * The room, rebuilt from a design state on demand (cheap enough to call on
@@ -22,6 +24,8 @@ import { DiffOverlay } from './diffOverlay.js';
  *
  * Unbuilt walls / ceiling are ghosts: faint cool translucent planes with
  * hairline edges. When a design is approved they solidify (and lock).
+ * The wall or ceiling being designed is outlined in luminous white (its
+ * perimeter, and its openings at the hair weight); its surface is unchanged.
  */
 
 const LABEL = {
@@ -29,7 +33,8 @@ const LABEL = {
   floor: 'Floor', ceiling: 'Ceiling',
 };
 const IDS = [...WALLS, 'floor', 'ceiling'];
-const FOCUS_GHOST = 0.45; // the surface under design: between ghost (1) and built (0)
+const FOCUS_IN = 0.01;
+const SLAB_INSET = 0.004; // m, roof slab edges in from the walls' outer faces (as in worldView.js) // the focus outline sits this far inside the room and in from the corners
 
 // One neutral matte albedo (arctic model look): no material reads as concrete, plaster or wood.
 const ALBEDO = { wall: '#9c9c9c', ceiling: '#a2a2a2', floor: '#8a8a8a', reveal: '#9c9c9c' };
@@ -101,7 +106,7 @@ function quad(pts, toward, open) {
  */
 function revealQuads(state, f, list, quads) {
   for (const { ap, i } of list) {
-    const [a0, a1, b0, b1] = ap.inner, [A0, A1, B0, B1] = ap.outer, T = ap.T;
+    const [a0, a1, b0, b1] = ap.inner, [A0, A1, B0, B1] = ap.outer, T = ap.depth ?? ap.T; // half on a shared wall
     const P = (a, b, o) => faceToWorld(state, f, a, b, o);
     const axis = P((a0 + a1) / 2, (b0 + b1) / 2, T / 2);
     const k = i < MAX_OPEN ? i : -2;
@@ -113,7 +118,7 @@ function revealQuads(state, f, list, quads) {
 }
 
 /** Split a wall rectangle into cells around its openings (robust, no triangulator). */
-function wallCells(L, H, holes) {
+export function wallCells(L, H, holes) {
   const us = [...new Set([0, L, ...holes.flatMap((h) => [h[0], h[2]])])].filter((x) => x >= 0 && x <= L).sort((a, b) => a - b);
   const vs = [...new Set([0, H, ...holes.flatMap((h) => [h[1], h[3]])])].filter((y) => y >= 0 && y <= H).sort((a, b) => a - b);
   const cells = [];
@@ -125,6 +130,48 @@ function wallCells(L, H, holes) {
     }
   }
   return cells;
+}
+
+/** Segments of the rectangle [u0, v0, u1, v1] in a surface frame, `lift` metres along N, onto out. */
+function rectSegments(o, U, V, N, lift, [u0, v0, u1, v1], out = []) {
+  const P = (u, v) => out.push(o.x + U.x * u + V.x * v + N.x * lift, o.y + U.y * u + V.y * v + N.y * lift, o.z + U.z * u + V.z * v + N.z * lift);
+  P(u0, v0); P(u1, v0); P(u1, v0); P(u1, v1);
+  P(u1, v1); P(u0, v1); P(u0, v1); P(u0, v0);
+  return out;
+}
+
+/** The focus outline of a surface: its perimeter (just inside) and its openings. */
+function outlineOf(o, U, V, N, [L, H], holes) {
+  const e = FOCUS_IN;
+  const rim = rectSegments(o, U, V, N, e, [e, e, L - e, H - e]);
+  const open = [];
+  for (const h of holes) rectSegments(o, U, V, N, e, h, open);
+  return { rim, open };
+}
+
+/**
+ * A luminous white outline at `css` px, with a faint, wide, unoffset dark
+ * diffusion under it (three soft bands, like edgeEdit's grabbed edge), so it
+ * separates from a pale ghost wall. Parts: [shade x 3, core].
+ */
+const SHADE = [3, 6, 10]; // band widths, in strokes
+function glowOutline(css) {
+  const parts = SHADE.map((w) => {
+    const g = fatSegments(4, css * w, { opacity: 0, bloom: false, renderOrder: 5 });
+    for (const p of g.userData.fat.parts) p.line.material.color.set(0x000000);
+    return g;
+  });
+  parts.push(fatSegments(4, css, { opacity: 0, renderOrder: 6 }));
+  const group = new THREE.Group();
+  group.add(...parts);
+  return {
+    group,
+    set: (pts) => { for (const g of parts) setSegments(g, pts); },
+    opacity: (a) => {
+      parts.forEach((g, i) => setFatOpacity(g, i < SHADE.length ? 0.035 * a : a));
+      group.visible = a > 0;
+    },
+  };
 }
 
 function lineGeometry(points) {
@@ -155,7 +202,8 @@ function groundMesh(sky) {
         return 1.0 - min(min(l.x, l.y) / px, 1.0);
       }
       void main() {
-        float d = length(vW.xz);
+        // Centred on you (main.js keeps the plane under you), so the plane never ends.
+        float d = length(vW.xz - cameraPosition.xz);
         float fade = 1.0 - smoothstep(5.0, 24.0, d);
         vec3 c = mix(uSky, uGround, 1.0 - smoothstep(6.0, 40.0, d));
         float a = (line(vW.xz, 1.0, 1.0) * 0.07 + line(vW.xz, 5.0, 1.4) * 0.09) * fade;
@@ -171,13 +219,25 @@ function groundMesh(sky) {
 }
 
 export class RoomView {
-  constructor(scene) {
+  /**
+   *   daylight  the room's daylight uniforms (sunlight.js; the room you are in by default)
+   *   lite      a room next door (worldLight.js): drawn and lit exactly like the room
+   *             you are in, so walking in changes nothing on screen, but with no
+   *             focus outline, diff, ground or pointing, and a presence (fade in)
+   */
+  constructor(scene, { daylight = daylightUniforms, lite = false } = {}) {
     this.group = new THREE.Group();
-    this.group.name = 'room';
+    this.group.name = lite ? 'room-next-door' : 'room';
+    this.daylight = daylight;
+    this.lite = lite;
+    this.presence = 1;
+    // Phantom cells next to this room (worldLight.js): their shared stretches are drawn
+    // like shared walls (half-deep straight reveals), as they will be once you step in.
+    this.cells = [];
     this.items = {};
     this.surfaces = [];
     this.metrics = null;
-    this.focusId = null; // the wall / ceiling being designed: half-solid so its openings read
+    this.focusId = null; // the wall / ceiling being designed: outlined in white
 
     for (const id of IDS) {
       const kind = id === 'floor' ? 'floor' : id === 'ceiling' ? 'ceiling' : 'wall';
@@ -186,6 +246,7 @@ export class RoomView {
         color: ALBEDO[kind], kind, face,
         transparent: kind !== 'floor',
         gloss: 0,
+        daylight, see: kind === 'wall', pointable: !lite,
       });
       if (kind === 'floor') mat.userData.local.uWallAlbedo.value.setStyle(ALBEDO.wall, THREE.LinearSRGBColorSpace);
       const mesh = new THREE.Mesh(new THREE.BufferGeometry(), mat);
@@ -203,7 +264,8 @@ export class RoomView {
       this.group.add(mesh, edges);
       let reveal = null, revealMat = null;
       if (kind !== 'floor') {
-        revealMat = createSurfaceMaterial({ color: ALBEDO.reveal, kind: 'reveal', transparent: true });
+        // Reveals stay solid near you (only the wall faces clear): order-free, the same from either room.
+        revealMat = createSurfaceMaterial({ color: ALBEDO.reveal, kind: 'reveal', face, transparent: true, daylight, pointable: !lite });
         reveal = new THREE.Mesh(new THREE.BufferGeometry(), revealMat);
         reveal.name = `${id}-reveals`;
         this.group.add(reveal);
@@ -213,15 +275,22 @@ export class RoomView {
       this.surfaces.push(mesh);
     }
 
-    // Previous position of the wall being worked on (dashed), during a search.
-    this.baseline = new THREE.LineSegments(
-      new THREE.BufferGeometry(),
-      new THREE.LineDashedMaterial({ color: INK, dashSize: 0.12, gapSize: 0.08, transparent: true, opacity: 0.55, depthWrite: false })
-    );
-    this.baseline.visible = false;
-    this.baseline.renderOrder = 4;
+    if (lite) {
+      this.light = new LightShafts(this.group, { daylight, neighbour: true });
+      scene.add(this.group);
+      return;
+    }
+
+    // The focus outline: perimeter at the regular weight, openings at hair (ui/lines.js).
+    this.focusRim = glowOutline(LINE.regular);
+    this.focusOpen = glowOutline(LINE.hair);
+    this.focusOpenEmpty = true;
+    this.focusAlpha = 0;
+    this.group.add(this.focusRim.group, this.focusOpen.group);
+
     this.sky = new THREE.Color('#eef0f2');
-    this.group.add(this.baseline, groundMesh(this.sky));
+    this.ground = groundMesh(this.sky);
+    this.group.add(this.ground);
 
     // No scene lights: the surfaces are lit by daylight through the openings
     // only (surfaceMaterial.js / sunlight.js).
@@ -244,8 +313,8 @@ export class RoomView {
     const { x0, x1, z0, z1 } = state.bounds;
     const H = state.height;
     const W = x1 - x0, D = z1 - z0;
-    const aps = apertures(state);
-    setApertures(state, aps);
+    const aps = apertures(withSpans(state, this.cells));
+    setApertures(state, aps, this.daylight);
     const onFace = (f) => aps.map((ap, i) => ({ ap, i })).filter((e) => e.ap.face === f);
 
     WALLS.forEach((id, f) => {
@@ -254,7 +323,7 @@ export class RoomView {
       const U = new THREE.Vector3(...fr.u);
       const V = new THREE.Vector3(0, 1, 0);
       const N = new THREE.Vector3(...fr.normal);
-      const holes = state.walls[id].openings.map((op) => openingUV(fr, op));
+      const holes = openingsIn(state, id).map((op) => openingUV(fr, op));
       const it = this.items[id];
       this.#setSurface(it, o, U, V, N, [fr.length, H]);
 
@@ -262,16 +331,11 @@ export class RoomView {
       it.mesh.geometry = cellsGeometry(o, U, V, N, wallCells(fr.length, H, holes));
 
       // Hairlines: wall outline + every opening, a touch inside the room.
-      const lift = N.clone().multiplyScalar(0.003);
-      const P = (u, v) => o.clone().addScaledVector(U, u).addScaledVector(V, v).add(lift).toArray();
-      const rect = (u0, v0, u1, v1) => [
-        ...P(u0, v0), ...P(u1, v0), ...P(u1, v0), ...P(u1, v1),
-        ...P(u1, v1), ...P(u0, v1), ...P(u0, v1), ...P(u0, v0),
-      ];
-      const pts = rect(0, 0, fr.length, H);
-      for (const h of holes) pts.push(...rect(...h));
+      const pts = rectSegments(o, U, V, N, 0.003, [0, 0, fr.length, H]);
+      for (const h of holes) rectSegments(o, U, V, N, 0.003, h, pts);
       it.edges.geometry.dispose();
       it.edges.geometry = lineGeometry(pts);
+      it.outline = outlineOf(o, U, V, N, [fr.length, H], holes);
 
       // Thickness: splayed reveals (the openings are plain holes), and (seen through
       // a ghost neighbour or ceiling) the wall's ends and top.
@@ -281,13 +345,15 @@ export class RoomView {
       const [s0, s1] = f === 1 || f === 3 ? [z0, z1] : [x0, x1];
       const Q = (a, b, d) => faceToWorld(state, f, a, b, d);
       const inside = Q((s0 + s1) / 2, H / 2, -1);
-      quads.push(quad([Q(s0 - T, 0, 0), Q(s0, 0, 0), Q(s0, H, 0), Q(s0 - T, H, 0)], inside, -1));
-      quads.push(quad([Q(s1, 0, 0), Q(s1 + T, 0, 0), Q(s1 + T, H, 0), Q(s1, H, 0)], inside, -1));
+      // The corner pieces carry the inner face on past the corner (-3): lit
+      // like the wall itself, not like an outside surface under open sky.
+      quads.push(quad([Q(s0 - T, 0, 0), Q(s0, 0, 0), Q(s0, H, 0), Q(s0 - T, H, 0)], inside, -3));
+      quads.push(quad([Q(s1, 0, 0), Q(s1 + T, 0, 0), Q(s1 + T, H, 0), Q(s1, H, 0)], inside, -3));
       quads.push(quad([Q(s0 - T, H, 0), Q(s1 + T, H, 0), Q(s1 + T, H, T), Q(s0 - T, H, T)], Q((s0 + s1) / 2, H + 1, T / 2), -1));
       it.reveal.geometry.dispose();
       it.reveal.geometry = quadsGeometry(quads);
       it.locked = state.walls[id].locked;
-      it.ghostTarget = id === this.focusId ? FOCUS_GHOST : it.locked ? 0 : 1;
+      it.ghostTarget = it.locked ? 0 : 1;
     });
 
     // Floor: u = +x, v = towards north (-z), normal up.
@@ -307,24 +373,44 @@ export class RoomView {
     ceil.mesh.geometry.dispose();
     ceil.mesh.geometry = cellsGeometry(co, cu, cv, cn, wallCells(W, D, skyHoles));
     {
-      const lift = cn.clone().multiplyScalar(0.003);
-      const P = (u, v) => co.clone().addScaledVector(cu, u).addScaledVector(cv, v).add(lift).toArray();
       const pts = [];
-      for (const [u0, v0, u1, v1] of skyHoles) {
-        pts.push(...P(u0, v0), ...P(u1, v0), ...P(u1, v0), ...P(u1, v1), ...P(u1, v1), ...P(u0, v1), ...P(u0, v1), ...P(u0, v0));
-      }
+      for (const h of skyHoles) rectSegments(co, cu, cv, cn, 0.003, h, pts);
       ceil.edges.geometry.dispose();
       ceil.edges.geometry = lineGeometry(pts);
       const quads = [];
       revealQuads(state, 4, sky, quads);
+      // A built ceiling is a slab: its soffit over the walls and its edges (seen from outside,
+      // through an unbuilt wall), a few mm in from the walls' outer faces like worldView's.
+      {
+        const e = WALL_T - SLAB_INSET, top = H + ROOF_T;
+        const X0 = x0 - e, X1 = x1 + e, Z0 = z0 - e, Z1 = z1 + e;
+        const below = new THREE.Vector3((x0 + x1) / 2, H - 1, (z0 + z1) / 2);
+        for (const [a0, b0, a1, b1] of wallCells(X1 - X0, Z1 - Z0, [[e, e, e + W, e + D]])) {
+          const P = (a, b) => new THREE.Vector3(X0 + a, H, Z0 + b);
+          quads.push(quad([P(a0, b0), P(a1, b0), P(a1, b1), P(a0, b1)], below, -1));
+        }
+        const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+        const mid = (x0 + x1) / 2, mz = (z0 + z1) / 2;
+        quads.push(quad([V3(X0, H, Z0), V3(X1, H, Z0), V3(X1, top, Z0), V3(X0, top, Z0)], V3(mid, H, Z0 - 1), -1));
+        quads.push(quad([V3(X0, H, Z1), V3(X1, H, Z1), V3(X1, top, Z1), V3(X0, top, Z1)], V3(mid, H, Z1 + 1), -1));
+        quads.push(quad([V3(X0, H, Z0), V3(X0, H, Z1), V3(X0, top, Z1), V3(X0, top, Z0)], V3(X0 - 1, H, mz), -1));
+        quads.push(quad([V3(X1, H, Z0), V3(X1, H, Z1), V3(X1, top, Z1), V3(X1, top, Z0)], V3(X1 + 1, H, mz), -1));
+      }
       ceil.reveal.geometry.dispose();
       ceil.reveal.geometry = quadsGeometry(quads);
+      ceil.outline = outlineOf(co, cu, cv, cn, [W, D], skyHoles);
     }
     ceil.locked = state.ceilingLocked;
-    ceil.ghostTarget = this.focusId === 'ceiling' ? FOCUS_GHOST : state.ceilingLocked ? 0 : 1;
+    ceil.ghostTarget = state.ceilingLocked ? 0 : 1;
+    if (this.lite) {
+      this.daylight.uIRC.value = daylight(state).irc;
+      this.light.update(state, aps, true);
+      return;
+    }
+    this.#drawFocus();
 
     this.metrics = { day: daylight(state), space: space(state) };
-    daylightUniforms.uIRC.value = this.metrics.day.irc;
+    this.daylight.uIRC.value = this.metrics.day.irc;
     this.light.update(state, aps, steady);
     if (quiet) this.diff.group.visible = false;
     else {
@@ -349,38 +435,54 @@ export class RoomView {
     l.uSize.value.set(size[0], size[1]);
   }
 
-  /** Dashed outline of where a wall stood before the search. */
-  showBaseline(state, wallId) {
-    if (!WALLS.includes(wallId)) {
-      this.baseline.visible = false;
-      this.diff.setBase(state);
-      return;
-    }
-    const f = wallFrame(state, wallId);
-    const o = new THREE.Vector3(...f.origin), U = new THREE.Vector3(...f.u), N = new THREE.Vector3(...f.normal);
-    const H = state.height, L = f.length;
-    const P = (u, v) => o.clone().addScaledVector(U, u).add(new THREE.Vector3(0, v, 0)).addScaledVector(N, 0.004).toArray();
-    this.baseline.geometry.dispose();
-    this.baseline.geometry = lineGeometry([
-      ...P(0, 0), ...P(L, 0), ...P(L, 0), ...P(L, H), ...P(L, H), ...P(0, H), ...P(0, H), ...P(0, 0),
-    ]);
-    this.baseline.computeLineDistances();
-    this.baseline.visible = !this.diff.enabled; // the diff draws the whole old room instead
-    this.diff.setBase(state);
-  }
-
-  /** The search is over (built or cancelled): the diff lingers on what changed, if anything. */
-  hideBaseline() {
-    this.baseline.visible = false;
-    this.diff.release();
-  }
-
-  /** Half-solidify the wall or ceiling being designed (null = none), so its openings read while comparing. */
+  /**
+   * Outline the wall or ceiling being designed (null = none) in luminous
+   * white: which surface will change, with its openings readable while
+   * comparing. The surface itself (ghost or built) is left as it is.
+   */
   setFocus(id) {
     this.focusId = id;
-    for (const [wid, it] of Object.entries(this.items)) {
-      if (it.kind === 'floor') continue;
-      it.ghostTarget = wid === id ? FOCUS_GHOST : it.locked ? 0 : 1; // a built wall reopens too
+    this.#drawFocus();
+  }
+
+  /** The focus outline follows the focused surface as it morphs (fading out, it keeps the last one). */
+  #drawFocus() {
+    const ol = this.items[this.focusId]?.outline;
+    if (!ol) return;
+    this.focusRim.set(ol.rim);
+    if (ol.open.length) this.focusOpen.set(ol.open);
+    this.focusOpenEmpty = !ol.open.length;
+  }
+
+  /** Another room became the one you are in (world.js): no fading from the last one's walls. */
+  settle() {
+    for (const it of Object.values(this.items)) it.ghost = it.ghostTarget;
+    if (!this.lite) this.focusAlpha = this.focusId ? 1 : 0;
+  }
+
+  /**
+   * A room next door (lite): how present it is (0..1, a cell ahead of you
+   * fades in as you walk up to it), and its draw order (all of it before the
+   * room you are in, which is always in front of it; farther rooms first).
+   */
+  setPresence(a, order = -0.5, { reveals = true } = {}) {
+    this.presence = a;
+    this.light.presence = a;
+    for (const it of Object.values(this.items)) {
+      it.mat.userData.local.uPresence.value = a;
+      if (it.revealMat) it.revealMat.userData.local.uPresence.value = reveals ? 1 : a;
+      if (it.reveal) it.reveal.userData.off = !reveals; // tick() leaves it hidden
+      it.mesh.visible = a > 0.002;
+      it.edges.visible = a > 0.002;
+      // A wall's reveals belong to the wall (built, shared with the room you are in): always there.
+      it.mesh.renderOrder = order;
+      if (it.reveal) it.reveal.renderOrder = order;
+      if (it.kind === 'floor') {
+        // The floor is solid once the room is all there; translucent while it fades in.
+        const t = a < 0.999;
+        if (it.mat.transparent !== t) { it.mat.transparent = t; it.mat.needsUpdate = true; }
+        it.mat.depthWrite = !t;
+      }
     }
   }
 
@@ -396,28 +498,35 @@ export class RoomView {
 
   tick(dt) {
     const k = 1 - Math.exp(-dt * 5);
-    const fg = daylightUniforms.uFaceGhost.value;
+    const fg = this.daylight.uFaceGhost.value;
     for (const it of Object.values(this.items)) {
       it.ghost += (it.ghostTarget - it.ghost) * k;
       if (Math.abs(it.ghostTarget - it.ghost) < 1e-3) it.ghost = it.ghostTarget;
       const g = it.ghost;
       it.mat.userData.local.uGhost.value = g;
-      it.mat.depthWrite = g < 0.5;
-      it.mesh.userData.aoSolid = g < 0.5; // cinematic AO (main.js) only sees the built room
+      if (it.kind !== 'floor' || this.presence >= 0.999) it.mat.depthWrite = g < 0.5;
       if (it.face >= 0 && it.face < 5) fg[it.face] = g;
-      // Ghosts: crisp blueprint hairlines. Built: the reveals draw the openings.
-      it.edges.material.opacity = it.kind === 'floor' ? 0 : 0.06 + 0.38 * g;
+      // Ghosts: fine blueprint hairlines (light, so the next room reads through).
+      // Built: the reveals draw the openings.
+      it.edges.material.opacity = (it.kind === 'floor' ? 0 : 0.06 + 0.26 * g) * this.presence;
       it.edges.material.color.lerpColors(EDGE_BUILT, EDGE_GHOST, Math.min(1, g * 1.6));
       if (it.reveal) {
         it.revealMat.userData.local.uGhost.value = g;
         it.revealMat.depthWrite = g < 0.5;
-        it.reveal.visible = g < 0.97;
-        it.reveal.userData.aoSolid = g < 0.5;
+        it.reveal.visible = g < 0.97 && !it.reveal.userData.off;
       }
     }
+    if (this.lite) {
+      this.light.tick(dt);
+      return;
+    }
+    this.focusAlpha += ((this.focusId ? 1 : 0) - this.focusAlpha) * (1 - Math.exp(-dt * 7));
+    const fa = this.focusAlpha > 0.004 ? this.focusAlpha : 0;
+    this.focusRim.opacity(fa);
+    this.focusOpen.opacity(this.focusOpenEmpty ? 0 : 0.85 * fa);
     this.dayMap += (this.dayMapTarget - this.dayMap) * (1 - Math.exp(-dt * 8));
-    daylightUniforms.uDayMap.value = this.dayMap;
-    daylightUniforms.uTime.value = performance.now() / 1000;
+    this.daylight.uDayMap.value = this.dayMap;
+    this.daylight.uTime.value = performance.now() / 1000;
     this.light.tick(dt);
     this.diff.tick(dt, performance.now() / 1000);
   }

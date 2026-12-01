@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { WALLS, WORK_PLANE } from './generate/model.js';
+import { WALLS, WORK_PLANE, WALL_T } from './generate/model.js';
+import { openingsIn, inSharedSpan } from './generate/world.js';
 import { TAU } from './generate/metrics.js';
 
 /**
@@ -31,7 +32,7 @@ export function sunDirection(out = new THREE.Vector3()) {
 const TO_SUN = sunDirection().negate();
 
 export const MAX_OPEN = 16;
-export const WALL_T = 0.3; // m, wall thickness (the inner face stays on the room bounds)
+export { WALL_T }; // m, wall thickness (the inner face stays on the room bounds; model.js)
 export const ROOF_T = 0.3; // m, skylight upstand
 const SPLAY = 0.09;        // m per side, reveals narrow towards the outside (Ronchamp)
 const NONE = [1e3, -1e3, 1e3, -1e3]; // an empty rectangle
@@ -58,10 +59,12 @@ export function faceToWorld(state, f, a, b, o = 0, out = new THREE.Vector3()) {
   }
 }
 
-function aperture(f, a0, a1, b0, b1, type) {
+function aperture(f, a0, a1, b0, b1, type, straight = false, half = false) {
   const T = f === 4 ? ROOF_T : WALL_T;
   const atFloor = f !== 4 && b0 < 0.02;
-  const s = type === 'door' || atFloor ? 0 : Math.min(SPLAY, 0.2 * Math.min(a1 - a0, b1 - b0));
+  // A wall shared with a neighbouring room (world.js) has straight reveals, so
+  // the hole lines up with the neighbour's side of the same wall.
+  const s = straight ? 0 : type === 'door' || atFloor ? 0 : Math.min(SPLAY, 0.2 * Math.min(a1 - a0, b1 - b0));
   const inner = [a0, a1, b0, b1];
   const outer = [a0 + s, a1 - s, atFloor ? b0 : b0 + s, b1 - s];
   // Where the sun gets through both apertures, on the inner plane.
@@ -72,14 +75,21 @@ function aperture(f, a0, a1, b0, b1, type) {
     const r = [Math.max(a0, outer[0] - sa), Math.min(a1, outer[1] - sa), Math.max(b0, outer[2] - sb), Math.min(b1, outer[3] - sb)];
     if (r[1] - r[0] > 0.01 && r[3] - r[2] > 0.01) sun = r;
   }
-  return { face: f, type, inner, outer, sun, T, sig: `${f}:${inner.map((v) => v.toFixed(2)).join(',')}` };
+  // depth: how deep this room draws the reveal. A wall shared with a neighbour
+  // is drawn half by each room (they meet in the middle of the wall), so no
+  // face is ever drawn twice and nothing changes when you switch rooms.
+  return { face: f, type, inner, outer, sun, T, depth: half ? T / 2 : T, sig: `${f}:${inner.map((v) => v.toFixed(2)).join(',')}` };
 }
 
 /** Every opening of the room (walls first, in WALLS order, then skylights). */
 export function apertures(state) {
   const list = [];
   WALLS.forEach((id, f) => {
-    for (const o of state.walls[id].openings) list.push(aperture(f, Math.min(o.a0, o.a1), Math.max(o.a0, o.a1), o.v0, o.v1, o.type));
+    const straight = !!state.env?.shared?.[id];
+    for (const o of openingsIn(state, id)) {
+      const a0 = Math.min(o.a0, o.a1), a1 = Math.max(o.a0, o.a1);
+      list.push(aperture(f, a0, a1, o.v0, o.v1, o.type, straight, inSharedSpan(state, id, (a0 + a1) / 2)));
+    }
   });
   const { x0, x1, z0, z1 } = state.bounds;
   for (const o of state.ceiling?.openings ?? []) {
@@ -118,9 +128,31 @@ export const daylightUniforms = {
   uTime: { value: 0 },
 };
 
+/**
+ * A fresh uniform block for one more room drawn with daylight (the rooms
+ * next to you, worldLight.js): its own openings, box and ghost faces; the
+ * sun, the sky, the light toggle and the clock are shared with the room you
+ * are in, so every room is lit the same way.
+ */
+export function createDaylightUniforms() {
+  const g = daylightUniforms;
+  return {
+    ...g,
+    uOpCount: { value: 0 },
+    uOpInfo: { value: vecs(MAX_OPEN) },
+    uOpIn: { value: vecs(MAX_OPEN) },
+    uOpOut: { value: vecs(MAX_OPEN) },
+    uOpSun: { value: vecs(MAX_OPEN) },
+    uBox: { value: g.uBox.value.clone() },
+    uH: { value: g.uH.value },
+    uBounce: { value: 0 },
+    uFaceGhost: { value: [1, 1, 1, 1, 1] },
+    uIRC: { value: 0 },
+  };
+}
+
 /** Write the apertures into the uniforms (reach is animated by LightShafts). */
-export function setApertures(state, aps) {
-  const u = daylightUniforms;
+export function setApertures(state, aps, u = daylightUniforms) {
   const n = Math.min(aps.length, MAX_OPEN);
   u.uOpCount.value = n;
   for (let i = 0; i < n; i++) {

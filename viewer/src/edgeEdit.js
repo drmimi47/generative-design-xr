@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { listEdges, edgeKey, edgeValue, snapEdge, applyEdge } from './generate/edit.js';
 import { wallFrame, openingUV, skylightsOf } from './generate/model.js';
 import { LINE, fatSegments, setSegments, setFatOpacity } from './ui/lines.js';
-import { feetInches, signedFtIn, labelTexture, dimensionSegments } from './diffOverlay.js';
+import { feetInches, signedFtIn, labelTexture, layoutDimension, sideRoom } from './diffOverlay.js';
 
 /**
  * Direct edge editing: point at an edge, click (or pinch) to grab it, move,
@@ -31,7 +31,6 @@ const TOL = { mouse: 10, hand: 16 }; // CSS px from the pointer to an edge
 const PRIORITY = 3; // px: an opening's or skylight's own edge wins over the room line it sits on
 const EASE = 22;    // 1/s: the drawn edge glides to the snapped value
 const V = (a) => new THREE.Vector3(a[0], a[1], a[2]);
-const cap = (s) => s[0].toUpperCase() + s.slice(1);
 
 function dimLabel() {
   const mat = new THREE.SpriteMaterial({ sizeAttenuation: false, depthTest: false, depthWrite: false, transparent: true, opacity: 0 });
@@ -93,7 +92,6 @@ export class EdgeEditor {
       const st = this.design.state;
       if (this.edgesFor !== st) { this.edges = listEdges(st); this.edgesFor = st; }
       this.hover = allow ? this.#pick(pointer, pointer.source === 'hand' ? TOL.hand : TOL.mouse) : null;
-      this.laser.labelOverride = this.hover ? describe(st, this.hover.item.edge) : null;
     }
     const k = 1 - Math.exp(-dt * 14);
     this.amt += ((this.drag || this.hover ? 1 : 0) - this.amt) * k;
@@ -129,7 +127,6 @@ export class EdgeEditor {
     this.hover = null;
     this.room.diff.clear(); // the live dimension speaks while dragging; the diff follows the commit
     this.feel.setArmed(false); // passing over the dial mid-drag doesn't wake it
-    this.laser.labelOverride = '';
     this.#layoutDims();
     return true;
   }
@@ -182,7 +179,6 @@ export class EdgeEditor {
     this.drag = null;
     this.edgesFor = null;
     this.feel.setArmed(true);
-    this.laser.labelOverride = null;
   }
 
   // ------------------------------------------------------------ dragging
@@ -302,16 +298,16 @@ export class EdgeEditor {
     const specs = dimsFor(d, this.room.state ?? d.state, this.#perPx(d.anchor));
     const pts = [];
     specs.forEach((sp, i) => {
-      const dim = dimensionSegments(sp.P0, sp.P1, sp.n, sp.off);
       const l = this.labels[i];
-      if (dim) pts.push(...dim.pts);
-      l.position.copy(dim ? dim.mid : sp.P1);
       if (l.userData.text !== sp.text) {
         const tex = labelTexture(sp.text, 'dim');
         l.material.map = tex.tex;
         l.material.needsUpdate = true;
         l.userData = { text: sp.text, tex };
       }
+      const dim = layoutDimension(sp.P0, sp.P1, sp.n, sp.off, l.userData.tex, this.camera, window.innerWidth, window.innerHeight);
+      if (dim) pts.push(...dim.pts);
+      l.position.copy(dim ? dim.at : sp.P1);
       l.visible = true;
     });
     for (let i = specs.length; i < this.labels.length; i++) this.labels[i].visible = false;
@@ -341,22 +337,6 @@ function measure(state, e, x) {
   return x;
 }
 
-/** The readout beside the ring while hovering: what this edge is, and its size now. */
-function describe(state, e) {
-  const x = edgeValue(state, e);
-  if (e.kind === 'opening') {
-    const o = state.walls[e.wall].openings[e.index];
-    return `${cap(e.wall)} wall · ${o.type} ${SIDE_WORD[e.side]} ${feetInches(measure(state, e, x))}`;
-  }
-  if (e.kind === 'skylight') return `Ceiling · skylight ${e.side[0] === 'x' ? 'width' : 'depth'} ${feetInches(measure(state, e, x))}`;
-  if (e.kind === 'wall') {
-    const f = wallFrame(state, e.wall);
-    const { x0, x1, z0, z1 } = state.bounds;
-    return `${cap(e.wall)} wall · room ${f.bound[0] === 'z' ? 'depth' : 'width'} ${feetInches(f.bound[0] === 'z' ? z1 - z0 : x1 - x0)}`;
-  }
-  return `Ceiling height ${feetInches(state.height)}`;
-}
-
 /** The history title of a committed edit, e.g. Edited north wall window width 5'-11". */
 function titleOf(state, e, x) {
   if (e.kind === 'opening') {
@@ -371,13 +351,13 @@ function titleOf(state, e, x) {
 /**
  * Dimension strings for a drag: geometry from the room on screen (eased),
  * values from the snapped target, so the number is always the one you get.
- *   P0, P1, n, off   as dimensionSegments (diffOverlay.js); text
+ *   P0, P1, n, off   as layoutDimension (diffOverlay.js); text
  * A wall's move and the ceiling height are drawn ~44 px to the side of
  * where the edge was grabbed, so the value never sits under the ring.
  */
 function dimsFor(d, state, perPx) {
   const e = d.edge, x = d.target;
-  const OFF = 0.25, V3 = (a, b, c) => new THREE.Vector3(a, b, c);
+  const OFF = 0.1, V3 = (a, b, c) => new THREE.Vector3(a, b, c);
   if (e.kind === 'opening') {
     const f = wallFrame(state, e.wall);
     const op = state.walls[e.wall].openings[e.index];
@@ -385,7 +365,7 @@ function dimsFor(d, state, perPx) {
     const [u0, v0, u1, v1] = openingUV(f, op);
     const O = V(f.origin).addScaledVector(V(f.normal), 0.012), U = V(f.u);
     const at = (u, v) => O.clone().addScaledVector(U, u).setY(v);
-    const H = state.height, L = f.length;
+    const H = state.height;
     if (e.side === 'left' || e.side === 'right') {
       // Width below the sill (above the head for a low sill or a doorway).
       const below = v0 >= OFF + 0.1;
@@ -393,8 +373,8 @@ function dimsFor(d, state, perPx) {
       return [{ P0: at(u0, y), P1: at(u1, y), n: V3(0, below ? -1 : 1, 0), off: Math.min(OFF, below ? v0 - 0.05 : H - v1 - 0.05), text: feetInches(measure(d.base, e, x)) }];
     }
     // Height on the side with more wall; dragging the sill also chains its height above the floor.
-    const right = L - u1 >= u0;
-    const hu = right ? u1 : u0, n = U.clone().multiplyScalar(right ? 1 : -1), off = Math.min(OFF, (right ? L - u1 : u0) - 0.05);
+    const room = sideRoom(f, state.walls[e.wall].openings, op), right = room.right >= room.left;
+    const hu = right ? u1 : u0, n = U.clone().multiplyScalar(right ? 1 : -1), off = Math.min(OFF, (right ? room.right : room.left) - 0.05);
     const [b0, b1] = openingUV(wallFrame(d.base, e.wall), d.base.walls[e.wall].openings[e.index]).filter((_, i) => i % 2);
     const tall = e.side === 'sill' ? b1 - x : x - b0;
     const out = [{ P0: at(hu, v0), P1: at(hu, v1), n, off, text: feetInches(tall) }];
@@ -422,6 +402,5 @@ function dimsFor(d, state, perPx) {
   // Ceiling: floor to ceiling, on the wall where it was grabbed.
   const f = wallFrame(d.base, e.wall);
   const P0 = d.anchor.clone().setY(0).addScaledVector(V(f.normal), 0.012);
-  const dh = x - d.value;
-  return [{ P0, P1: P0.clone().setY(state.height), n: V(f.u), off: 44 * perPx, text: `${feetInches(x)}${Math.abs(dh) > 1e-6 ? ` · ${signedFtIn(dh)}` : ''}` }];
+  return [{ P0, P1: P0.clone().setY(state.height), n: V(f.u), off: 44 * perPx, text: feetInches(x) }];
 }

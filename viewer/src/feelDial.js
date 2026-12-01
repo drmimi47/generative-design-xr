@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { RES, DIAL_R } from './generate/feelField.js';
+import { RES, DIAL_R, GHOST_LO } from './generate/feelField.js';
 import { LINE_GLSL, lineUniforms } from './ui/lines.js';
 
 /**
@@ -14,7 +14,8 @@ import { LINE_GLSL, lineUniforms } from './ui/lines.js';
  *   0       live: what you feel from here (the gradient, the one coloured
  *           thing in the UI: hue = which feel, saturation = how strong)
  *   1..4    echoes of the live contour a moment ago (kept, not drawn)
- *   5       ghost: where a hovered feel would take it (dashed)
+ *   5       ghost: the request under the pointer (dashed); stored with an
+ *           offset (GHOST_LO) so its tip can come in to the hollow
  *   6..13   extra: the search population (petals) or the top 3 (white
  *           contours: A solid, B dashed, C dotted)
  * All chrome is pure white hairlines with a faint bloom, so it reads over the
@@ -29,6 +30,7 @@ export const KIND = { OFF: 0, ECHO: 1, GHOST: 2, PETAL: 3, OPTION: 4 };
 export const R_IN = DIAL_R.IN;
 export const R0 = DIAL_R.ZERO;
 export const RMAX = DIAL_R.MAX;
+export const R_RIM = 0.985; // the fixed outer ring (feelPanel's guides); the progress runs on it
 
 /**
  * The colour of each feel: the one coloured thing in the UI, and it means
@@ -72,6 +74,8 @@ const vert = /* glsl */ `
 
 const frag = /* glsl */ `
   uniform sampler2D uData;
+  uniform sampler2D uArc;   // per row: arc length along the contour at each sample (+ total)
+  uniform float uAnchor;    // angle the dashes are laid out from (the picked direction)
   uniform float uKind[16];
   uniform float uAlpha[16];
   uniform float uStyle[16]; // options: 0 solid, 1 dashed, 2 dotted
@@ -89,12 +93,41 @@ const frag = /* glsl */ `
   const float R_IN = ${R_IN.toFixed(3)};
   const float R0 = ${R0.toFixed(3)};
   const float RMAX = ${RMAX.toFixed(3)};
+  const float R_RIM = ${R_RIM.toFixed(3)}; // the dial's fixed outer ring
   const vec3 WHITE = vec3(1.0);
 
   float reachAt(float layer, float ang) {
-    return texture2D(uData, vec2(ang / TAU + 0.5 / ${RES.toFixed(1)}, (layer + 0.5) / 16.0)).r;
+    float v = texture2D(uData, vec2(ang / TAU + 0.5 / ${RES.toFixed(1)}, (layer + 0.5) / 16.0)).r;
+    // The ghost row (5) reaches in below the neutral ring, down to the hollow.
+    return abs(layer - 5.0) < 0.5 ? mix(${GHOST_LO.toFixed(5)}, 1.0, v) : v;
   }
   float radiusAt(float layer, float ang) { return R0 + reachAt(layer, ang) * (RMAX - R0); }
+
+  // Arc length along a layer's contour from angle 0 (dial units), the same
+  // piecewise-linear contour the shader draws (FeelDial.update builds it).
+  float arcAt(float layer, float ang) {
+    float x = ang / TAU * ${RES.toFixed(1)};
+    float i = min(floor(x), ${(RES - 1).toFixed(1)});
+    float v = (layer + 0.5) / 16.0;
+    float a = texture2D(uArc, vec2((i + 0.5) / ${(RES + 1).toFixed(1)}, v)).r;
+    float b = texture2D(uArc, vec2((i + 1.5) / ${(RES + 1).toFixed(1)}, v)).r;
+    return mix(a, b, x - i);
+  }
+  // Distance along the contour from the anchor, either way round. Dashes laid
+  // out on it keep one true length however far the contour bulges, and stay
+  // symmetric about the picked direction (the seam sits opposite, out of the way).
+  float alongFrom(float layer, float ang) {
+    float total = texture2D(uArc, vec2((${RES.toFixed(1)} + 0.5) / ${(RES + 1).toFixed(1)}, (layer + 0.5) / 16.0)).r;
+    float d = arcAt(layer, ang) - arcAt(layer, uAnchor);
+    return abs(mod(d + 0.5 * total, max(total, 1e-4)) - 0.5 * total);
+  }
+  // 1 on a dash, 0 in a gap: dashes every period (dial units), on for a
+  // fraction of it, centred on s = 0; aa = dial units per buffer px.
+  float dashes(float s, float period, float on, float aa) {
+    float f = abs(fract(s / period + 0.5) - 0.5) * period;
+    float h = 0.5 * on * period;
+    return 1.0 - smoothstep(h - aa, h + aa, f);
+  }
 
   // Premultiplied "over".
   vec4 over(vec4 dst, vec3 c, float a) { return vec4(c * a, a) + dst * (1.0 - a); }
@@ -212,12 +245,12 @@ const frag = /* glsl */ `
   }
   vec4 stroke(vec4 dst, float d, float w, float a) { return stroke(dst, d, w, a, 1.0); }
 
-  // Option identity without colour: 0 solid, 1 dashed, 2 dotted.
-  float pattern(float style, float ang) {
+  // Option identity without colour: 0 solid, 1 dashed, 2 dotted. Spaced along
+  // the contour (alongFrom), sized as they were on the neutral ring.
+  float pattern(float style, float s, float aa) {
     if (style < 0.5) return 1.0;
-    if (style < 1.5) return step(0.38, fract(ang * 16.0 / PI));
-    float f = abs(fract(ang * 36.0 / PI) - 0.5);
-    return 1.0 - smoothstep(0.16, 0.26, f);
+    if (style < 1.5) return dashes(s, R0 * PI / 16.0, 0.62, aa);
+    return dashes(s, R0 * PI / 36.0, 0.42, aa);
   }
 
   void main() {
@@ -231,7 +264,7 @@ const frag = /* glsl */ `
     float r2 = max(rho * rho, 1e-6);
     gAng = vec2(p.x * dpx.y - p.y * dpx.x, p.x * dpy.y - p.y * dpy.x) / r2; // no seam at ang = 0
     vec4 acc = vec4(0.0);
-    float ring = smoothstep(R_IN - aa, R_IN + aa, rho) * (1.0 - smoothstep(0.985 - aa, 0.985 + aa, rho));
+    float ring = smoothstep(R_IN - aa, R_IN + aa, rho) * (1.0 - smoothstep(R_RIM - aa, R_RIM + aa, rho));
 
     // Pad: the hovered direction (or the centre) is lifted under everything.
     if (uHover > 7.5) {
@@ -284,13 +317,14 @@ const frag = /* glsl */ `
       if (uKind[i] < 3.5 || a < 0.003) continue;
       float R = radiusAt(float(i), ang);
       float heavy = smoothstep(0.3, 0.9, a);
-      acc = stroke(acc, contourDist(float(i), rho, ang, R), mix(LINE_REGULAR, LINE_EMPHASIS, heavy), min(1.0, a * 1.15), pattern(uStyle[i], ang));
+      float pat = pattern(uStyle[i], alongFrom(float(i), ang), length(gRho));
+      acc = stroke(acc, contourDist(float(i), rho, ang, R), mix(LINE_REGULAR, LINE_EMPHASIS, heavy), min(1.0, a * 1.15), pat);
     }
     if (uKind[5] > 1.5 && uAlpha[5] > 0.003) {
       float R = radiusAt(5.0, ang);
       float inside = (1.0 - smoothstep(R - aa, R + aa, rho)) * smoothstep(R_IN, R_IN + 0.05, rho);
       acc = over(acc, WHITE, uAlpha[5] * 0.1 * inside);
-      float dash = step(0.45, fract(ang * 24.0 / PI));
+      float dash = dashes(alongFrom(5.0, ang), R0 * PI / 24.0, 0.55, length(gRho));
       acc = stroke(acc, contourDist(5.0, rho, ang, R), LINE_REGULAR, uAlpha[5] * 0.95, dash);
     }
 
@@ -300,13 +334,15 @@ const frag = /* glsl */ `
       acc = stroke(acc, circleDist(rho, uHoverR), LINE_EMPHASIS, inW);
     }
 
-    // Generation progress around the rim.
-    if (uProgress > -0.5) {
+    // Generation progress: only on the fixed outer rim (feelPanel's guides
+    // draw the rim itself, the track), clockwise from the top. The done part
+    // brightens the rim to the emphasis weight; nothing inside the dial moves.
+    if (uProgress > 0.0) {
       float along = mod(PI * 0.5 - ang + TAU, TAU) / TAU;
-      // a faint hairline track, the done part at emphasis
-      float d = circleDist(rho, RMAX);
-      acc = over(acc, WHITE, 0.22 * lineCore(d, LINE_HAIR));
-      acc = stroke(acc, d, LINE_EMPHASIS, 1.0, step(along, uProgress));
+      float d = circleDist(rho, R_RIM);
+      float done = step(along, uProgress);
+      acc = over(acc, WHITE, 0.32 * done * lineBloom(d, LINE_EMPHASIS));
+      acc = over(acc, WHITE, done * lineCore(d, LINE_EMPHASIS));
     }
 
     gl_FragColor = acc * uFade;
@@ -325,9 +361,17 @@ export class FeelDial {
     this.tex.magFilter = this.tex.minFilter = THREE.LinearFilter;
     this.tex.generateMipmaps = false;
     this.tex.needsUpdate = true;
+    // Arc length along each row's contour (RES samples + the total), for dashes.
+    this.arc = new Float32Array((RES + 1) * ROWS);
+    this.arcTex = new THREE.DataTexture(this.arc, RES + 1, ROWS, THREE.RedFormat, THREE.FloatType);
+    this.arcTex.magFilter = this.arcTex.minFilter = THREE.NearestFilter;
+    this.arcTex.generateMipmaps = false;
+    this.arcTex.needsUpdate = true;
 
     this.uniforms = {
       uData: { value: this.tex },
+      uArc: { value: this.arcTex },
+      uAnchor: { value: 0 },
       uKind: { value: new Array(ROWS).fill(0) },
       uAlpha: { value: new Array(ROWS).fill(0) },
       uStyle: { value: new Array(ROWS).fill(0) },
@@ -401,11 +445,22 @@ export class FeelDial {
       const k = 1 - Math.exp(-dt * this.speed[r]);
       const cur = this.cur[r], goal = this.goal[r];
       const off = r * RES;
+      const lo = r === LAYER.GHOST ? GHOST_LO : 0; // see reachAt in the shader
       for (let i = 0; i < RES; i++) {
         cur[i] += (goal[i] - cur[i]) * k;
-        this.data[off + i] = Math.round(Math.min(1, Math.max(0, cur[i])) * 255);
+        this.data[off + i] = Math.round(Math.min(1, Math.max(0, (cur[i] - lo) / (1 - lo))) * 255);
+      }
+      // Arc length of the contour as drawn (8-bit reach, linear between samples).
+      const radius = (b) => R0 + (lo + (b / 255) * (1 - lo)) * (RMAX - R0);
+      const dA = (Math.PI * 2) / RES;
+      const ao = r * (RES + 1);
+      this.arc[ao] = 0;
+      for (let i = 0; i < RES; i++) {
+        const ra = radius(this.data[off + i]), rb = radius(this.data[off + ((i + 1) % RES)]);
+        this.arc[ao + i + 1] = this.arc[ao + i] + Math.hypot(0.5 * (ra + rb) * dA, rb - ra);
       }
     }
     this.tex.needsUpdate = true;
+    this.arcTex.needsUpdate = true;
   }
 }

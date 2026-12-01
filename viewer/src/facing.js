@@ -1,7 +1,5 @@
 import * as THREE from 'three';
-import { LineSegments2 } from 'three/examples/jsm/lines/LineSegments2.js';
-import { LineSegmentsGeometry } from 'three/examples/jsm/lines/LineSegmentsGeometry.js';
-import { LineMaterial } from 'three/examples/jsm/lines/LineMaterial.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { LINE, GLOW } from './ui/lines.js';
 
 /**
@@ -22,10 +20,18 @@ import { LINE, GLOW } from './ui/lines.js';
  * (looking at the floor tilted it *up*, like looking at the ceiling).
  *
  * Drawn like a technical sketch: only the visible edges of an extruded arrow
- * (front face + the sides that show its thickness), pure white hairlines with
- * a faint white bloom, and a whisper of fill. The fill writes depth into a freshly
+ * (front face + the sides that show its thickness), pure white lines with a
+ * faint white bloom, and a whisper of fill. The fill writes depth into a freshly
  * cleared depth buffer, so the arrow's own hidden edges drop out (hidden-line
  * removal) while the room can never hide it.
+ *
+ * The edges are real 3D strokes (thin tubes, a ball at every corner) sized to
+ * a constant on-screen width, not screen-space line segments: separate
+ * segments only overlap at a vertex, so corners looked knotted (the bloom
+ * doubled up) and the short thickness edges stuck out like burrs. Tubes meet
+ * as one continuous stroke from any angle. Each bloom layer is drawn once per
+ * pixel (a depth pre-pass, then colour where the depth is equal), so the
+ * overlaps at the corners can't brighten.
  *
  * There is no beam to the centre any more; the projected reticle (laser.js)
  * is the only mark in the room. One raycast per frame (this.hit is kept for
@@ -59,6 +65,32 @@ const PROFILE = [
   [0, 1.0], [0.52, 0.4], [0.2, 0.4], [0.15, -0.9], [-0.15, -0.9], [-0.2, 0.4], [-0.52, 0.4],
 ];
 
+/**
+ * A stroke along every segment of `pos` (flat xyz pairs): open tubes of radius
+ * r, plus a ball at each vertex so the joints are round and seamless.
+ */
+function strokeGeometry(pos, r) {
+  const parts = [], corners = new Map();
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), d = new THREE.Vector3();
+  const Y = new THREE.Vector3(0, 1, 0), q = new THREE.Quaternion();
+  for (let i = 0; i < pos.length; i += 6) {
+    a.fromArray(pos, i);
+    b.fromArray(pos, i + 3);
+    d.subVectors(b, a);
+    const len = d.length();
+    if (len < 1e-6) continue;
+    const g = new THREE.CylinderGeometry(r, r, len, 8, 1, true);
+    g.applyQuaternion(q.setFromUnitVectors(Y, d.normalize()));
+    g.translate((a.x + b.x) / 2, (a.y + b.y) / 2, (a.z + b.z) / 2);
+    parts.push(g);
+    for (const p of [a, b]) corners.set(p.toArray().map((v) => v.toFixed(5)).join(), p.clone());
+  }
+  for (const p of corners.values()) parts.push(new THREE.SphereGeometry(r, 8, 6).translate(p.x, p.y, p.z));
+  const out = mergeGeometries(parts.map((g) => g.toNonIndexed()));
+  for (const g of parts) g.dispose();
+  return out;
+}
+
 function arrowGeometry() {
   const shape = new THREE.Shape(PROFILE.map(([x, y]) => new THREE.Vector2(x * S, (y - 0.05) * S)));
   const g = new THREE.ExtrudeGeometry(shape, { depth: DEPTH, bevelEnabled: false });
@@ -85,7 +117,7 @@ export class FacingPointer {
 
     // The arrow, floating just in front of the dial's hollow centre.
     const solid = arrowGeometry();
-    const edges = new LineSegmentsGeometry().fromEdgesGeometry(new THREE.EdgesGeometry(solid, 20));
+    this.edges = new THREE.EdgesGeometry(solid, 20).attributes.position.array;
     this.arrow = new THREE.Group();
     this.arrow.position.set(0, 0, 0.05);
 
@@ -102,20 +134,29 @@ export class FacingPointer {
     fill.renderOrder = ORDER.fill;
     fill.onBeforeRender = (renderer) => renderer.clearDepth();
 
-    const lineMat = (color, width, opacity) =>
-      new LineMaterial({ color, linewidth: width, transparent: true, opacity, depthTest: true, depthWrite: false, toneMapped: false });
-    // Pure white edges that read luminous: two soft white bloom passes (a
-    // camera's halation on a bright line), then the crisp line at the regular
-    // weight (ui/lines.js; LineMaterial widths are CSS px). The bloom passes
-    // scale with the stroke: one and two bloom sigmas either side.
+    // Pure white edges that read luminous: the crisp stroke at the regular
+    // weight (ui/lines.js, CSS px), then two soft white bloom layers (a
+    // camera's halation on a bright line), one and two bloom sigmas wider.
+    // Strokes are tubes in panel metres, rebuilt when the px size changes.
     const w = LINE.regular;
-    const bloomWide = new LineSegments2(edges, lineMat(0xffffff, w * (1 + 4 * GLOW.bloom), 0.07));
-    const bloom = new LineSegments2(edges, lineMat(0xffffff, w * (1 + 2 * GLOW.bloom), 0.2));
-    bloomWide.renderOrder = bloom.renderOrder = ORDER.halo;
-    const lines = new LineSegments2(edges, lineMat(0xffffff, w, 1));
-    lines.renderOrder = ORDER.line;
-    for (const o of [fill, bloomWide, bloom, lines]) o.frustumCulled = false;
-    this.arrow.add(fill, bloomWide, bloom, lines);
+    const mat = (opacity, extra = {}) => new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity, toneMapped: false, ...extra });
+    this.strokes = [
+      { px: w, opacity: 1 },
+      { px: w * (1 + 2 * GLOW.bloom), opacity: 0.2 },
+      { px: w * (1 + 4 * GLOW.bloom), opacity: 0.07 },
+    ].map(({ px, opacity }, i) => {
+      // A depth-only pre-pass, then colour only on the front-most surface: one blend per pixel.
+      // (Both transparent, so they draw in renderOrder after the fill, which clears depth.)
+      const pre = new THREE.Mesh(undefined, new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: true, transparent: true }));
+      const col = new THREE.Mesh(undefined, mat(opacity, { depthWrite: false, depthFunc: THREE.EqualDepth }));
+      pre.renderOrder = ORDER.line + 2 * i;
+      col.renderOrder = ORDER.line + 2 * i + 1;
+      for (const o of [pre, col]) { o.frustumCulled = false; this.arrow.add(o); }
+      return { px, pre, col };
+    });
+    fill.frustumCulled = false;
+    this.arrow.add(fill);
+    this.strokePx = 0; // metres per CSS px the strokes were built for
     panel.dialGroup.add(this.arrow);
 
     // Scratch objects, reused every frame.
@@ -200,5 +241,21 @@ export class FacingPointer {
     this.ax.normalize();
     this.az.crossVectors(this.ax, this.ay);
     a.quaternion.setFromRotationMatrix(this.basis.makeBasis(this.ax, this.ay, this.az));
+    this.#sizeStrokes();
+  }
+
+  /** Keep the strokes at their CSS px width: rebuild if the arrow's px size drifted (resize, fov). */
+  #sizeStrokes() {
+    const a = this.arrow, cam = this.camera;
+    a.getWorldPosition(this.toCam).applyMatrix4(cam.matrixWorldInverse);
+    const scale = a.getWorldScale(this.ax).x || 1;
+    const perPx = (Math.max(0.01, -this.toCam.z) * 2 * Math.tan(THREE.MathUtils.degToRad(cam.fov) / 2)) / (window.innerHeight || 1) / scale;
+    if (this.strokePx && Math.abs(perPx / this.strokePx - 1) < 0.04) return;
+    this.strokePx = perPx;
+    for (const s of this.strokes) {
+      const g = strokeGeometry(this.edges, (s.px / 2) * perPx);
+      s.pre.geometry?.dispose();
+      s.pre.geometry = s.col.geometry = g;
+    }
   }
 }

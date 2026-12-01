@@ -34,6 +34,18 @@ const NEAR = 0.3, NEAR_D = 0.2; // and of being close to one in descriptor space
 
 const SIG_L = Math.log(1.6) * 0.5; // half a light step
 const SIG_S = Math.log(1.25) * 0.5; // half a space step
+// When only space was asked for, daylight is held to within about a third of
+// a light step (openings may resize to keep it), not merely half a step.
+const HOLD_L = SIG_L * 0.7;
+// A pure light pick holds the room's size: the wall never moves, and the
+// ceiling only rises if a taller window can't be had any other way.
+const HOLD_H = 0.6; // fitness per metre of ceiling change
+// Touching a lever at all costs a little, so an option never carries an
+// incidental nudge ("pushed out 0.15 m" beside a ceiling doing the work).
+const TOUCH = 0.015;
+// A space pick keeps the windows as they are unless they must change to hold
+// the daylight (each window added, removed or resized costs this much).
+const WIN_EDIT = 0.012;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -116,23 +128,34 @@ export function distance(a, b) {
  * `fitness` adds the built-in restraint: change no more than needed, don't
  * over-glaze, prefer even light (and, for "new take", be different).
  */
-export function score(spec, ph, targets, baseDesc) {
+export function score(spec, ph, targets, baseDesc, basePh = null) {
   const K = kindOf(spec);
   const st = K.apply(spec, ph);
   const day = daylight(st);
   const sp = space(st);
-  const eL = (Math.log(day.avg + 0.3) - Math.log(targets.df + 0.3)) / SIG_L;
+  const eL = (Math.log(day.avg + 0.3) - Math.log(targets.df + 0.3)) / (targets.holdLight ? HOLD_L : SIG_L);
   const eS = Math.log(sp.volume / targets.volume) / SIG_S;
   const match = Math.exp(-0.5 * (eL * eL + eS * eS));
   const glaze = K.glaze(spec, ph);
   const desc = K.descriptor(spec, ph);
-  const k = targets.holdShape ? 4 : 1; // reshaping costs more when only light was asked for
-  const change = k * K.change(spec, ph);
+  const dd = Math.abs(ph.d || 0), dh = Math.abs(ph.h - spec.h0);
+  let change = K.change(spec, ph) + TOUCH * ((dd > 1e-6) + (dh > 1e-6));
+  if (targets.holdShape) change += HOLD_H * dh; // only light was asked for: the size holds
+  // "How" refinements (refinementsFor): a bias toward one lever, never a lock.
+  if (targets.refine === 'height') change += 0.3 * dd;
+  else if (targets.refine === 'wall') change += 0.8 * dh;
   const overGlazed = K.overGlazed(glaze);
-  const edits = K.edits ? K.edits(spec, ph) : 0;
+  let edits = K.edits ? K.edits(spec, ph) : 0;
+  if (!K.edits && targets.holdLight && basePh) edits += WIN_EDIT * windowEdits(basePh, ph);
   // Even light is a tie-breaker among options that hit the feel, not a reason
-  // to pick one that misses it.
-  const even = 0.04 * match * Math.min(1, day.uniformity / 0.4);
+  // to pick one that misses it. The Even / Dramatic refinements make light's
+  // character count: openings spread across the wall (or ceiling) and a more
+  // even floor, against one concentrated opening and a pool of light.
+  let even = 0.04 * match * Math.min(1, day.uniformity / 0.4);
+  if (targets.refine === 'even' || targets.refine === 'dramatic') {
+    const lean = 0.5 * spreadOf(spec, ph) + 0.5 * clamp01(0.5 + (day.uniformity - (targets.uni0 ?? 0.3)) / 0.12);
+    even = 0.1 * match * (targets.refine === 'even' ? lean : 1 - lean);
+  }
   // Far from an unreachable target every match is ~0, so reward any progress
   // toward it (relative to leaving the room as is, targets.d0): this keeps
   // "Dimmer" from ever choosing something brighter, and lets "Cozier" lower
@@ -144,6 +167,72 @@ export function score(spec, ph, targets, baseDesc) {
     fitness: match + toward - change - edits - overGlazed + even + novelty,
     match, df: day.avg, volume: sp.volume, area: sp.area, glaze, desc,
   };
+}
+
+/**
+ * How spread out the openings are, 0 (none, or one small one) .. 1 (across
+ * the whole wall or ceiling): along the wall for windows, over the floor for
+ * skylights.
+ */
+function spreadOf(spec, ph) {
+  if (spec.target === 'ceiling') {
+    const k = ph.skylights;
+    if (!k.length) return 0;
+    const { x0, x1, z0, z1 } = spec.bounds;
+    const sx = (Math.max(...k.map((r) => r.x1)) - Math.min(...k.map((r) => r.x0))) / (x1 - x0);
+    const sz = (Math.max(...k.map((r) => r.z1)) - Math.min(...k.map((r) => r.z0))) / (z1 - z0);
+    return clamp01(Math.sqrt(sx * sz) * 1.4);
+  }
+  const w = ph.windows;
+  if (!w.length) return 0;
+  return clamp01((w.at(-1).u1 - w[0].u0) / spec.len);
+}
+
+/** How many of a wall's windows differ from the wall as built (added, removed, moved or resized). */
+function windowEdits(a, b) {
+  const same = (p, q) => Math.abs(p.u0 - q.u0) < 0.02 && Math.abs(p.u1 - q.u1) < 0.02 && Math.abs(p.v0 - q.v0) < 0.02 && Math.abs(p.v1 - q.v1) < 0.02;
+  const kept = b.windows.filter((w) => a.windows.some((x) => same(w, x))).length;
+  return b.windows.length - kept + (a.windows.length - kept);
+}
+
+/**
+ * What a pick may touch, as limits on the spec (the levers it is about):
+ *   pure light (Brighter / Dimmer)  the wall stays where it is (moving it
+ *                                   changes the size, which wasn't asked);
+ *                                   the ceiling is held by a cost (HOLD_H)
+ *   Roomier (any)                   walls only move out, ceilings only rise
+ *   Cozier (any)                    walls only move in, ceilings only drop
+ *   new take                        anything, as long as both feels hold
+ */
+function restrict(spec, cell) {
+  const wall = spec.target !== 'ceiling';
+  if (cell.light && !cell.space && wall) spec.dMin = spec.dMax = 0;
+  if (cell.space > 0) {
+    if (wall) spec.dMin = Math.max(spec.dMin, 0);
+    if (spec.heightFree) spec.hMin = Math.max(spec.hMin, spec.h0);
+  } else if (cell.space < 0) {
+    if (wall) spec.dMax = Math.min(spec.dMax, 0);
+    if (spec.heightFree) spec.hMax = Math.min(spec.hMax, spec.h0);
+  }
+  if (wall && spec.dMax < spec.dMin) spec.dMax = spec.dMin;
+  if (spec.hMax < spec.hMin) spec.hMax = spec.hMin;
+}
+
+/**
+ * The optional "how" of a pick, offered once its options are on show: two
+ * refinements that bias the search toward one way of getting the feel, never
+ * a parameter. Space picks choose the lever (the ceiling or the wall), when
+ * both can move; light picks choose the character of the light (Even or
+ * Dramatic). Returns [] when there is no real choice to make.
+ */
+export function refinementsFor(cell, spec) {
+  if (!cell.light && !cell.space) return [];
+  if (cell.space && spec.target !== 'ceiling' && spec.heightFree && spec.dMax - spec.dMin > 0.1 && spec.hMax - spec.hMin > 0.1) {
+    return cell.space > 0 ? [{ id: 'height', label: 'Taller' }, { id: 'wall', label: 'Deeper' }]
+      : [{ id: 'height', label: 'Lower' }, { id: 'wall', label: 'Closer' }];
+  }
+  if (cell.light) return [{ id: 'even', label: 'Even' }, { id: 'dramatic', label: 'Dramatic' }];
+  return [];
 }
 
 /**
@@ -167,7 +256,7 @@ function reach(best, targets, base, cell, N, spec) {
  * One request. `target` is a wall id ('north' ...) or 'ceiling' (`wallId` is
  * accepted as the same thing, and 'ceiling' there works too).
  */
-export function search({ state, wallId, target, cell, seed = 1, amount = 5, buildable = true, ...opts }) {
+export function search({ state, wallId, target, cell, seed = 1, amount = 5, buildable = true, refine = null, ...opts }) {
   const P = { ...DEFAULTS, ...opts };
   const t0 = performance.now();
   const rnd = mulberry32(seed * 9973 + 17);
@@ -181,22 +270,45 @@ export function search({ state, wallId, target, cell, seed = 1, amount = 5, buil
   const { GENES: NG, HEAD } = K;
   const isActiveGene = (i) => i >= HEAD && (i - HEAD) % 5 === 0;
   const spec = K.make(state, id, { buildable });
+  restrict(spec, cell);
   const baseG = K.encode(spec);
   const basePh = K.decode(spec, Float64Array.from(baseG));
   const baseDay = daylight(state), baseSp = space(state);
   const base = { df: baseDay.avg, volume: baseSp.volume, area: baseSp.area, height: state.height };
   const targets = targetsFor(cell, base, amount); // amount: how far out the feel was picked (5 = one step)
+  // Only a refinement this pick offers counts (see refinementsFor).
+  targets.refine = refinementsFor(cell, spec).some((r) => r.id === refine) ? refine : null;
   // How far "as is" sits from the target, in the same units as score()'s match.
   targets.d0 = Math.hypot((Math.log(base.df + 0.3) - Math.log(targets.df + 0.3)) / SIG_L, Math.log(base.volume / targets.volume) / SIG_S);
   const baseDesc = K.descriptor(spec, basePh);
-  const focus = cell.space === 0 && cell.light !== 0 ? 'light' : cell.light === 0 && cell.space !== 0 ? 'space' : 'both';
+  targets.uni0 = baseDay.uniformity;
+  // A lever refinement (Taller / Deeper ...) settles how the space is made, so
+  // the alternatives differ in everything else.
+  const lever = targets.refine === 'height' || targets.refine === 'wall';
+  const focus = lever ? 'both'
+    : cell.space === 0 && cell.light !== 0 ? 'light' : cell.light === 0 && cell.space !== 0 ? 'space' : 'both';
+  // What every option on show should honour, when the search found one that
+  // does and still fits the feel (see the picks below):
+  //   Taller / Lower     the ceiling does most of the change; Deeper / Closer the wall
+  //   Even               light from two or more openings; Dramatic from one
+  //   pure light         the ceiling stays (the wall is already fixed by restrict)
+  const honours = (e) => {
+    if (lever) {
+      const rw = Math.abs(e.ph.d) / spec.L0, rh = Math.abs(e.ph.h - spec.h0) / spec.h0;
+      if (targets.refine === 'height' ? rw > rh : rh > rw) return false;
+    }
+    if (targets.refine === 'even' && K.count(e.ph) < 2) return false;
+    if (targets.refine === 'dramatic' && K.count(e.ph) > 1) return false;
+    if (targets.holdShape && Math.abs(e.ph.h - spec.h0) > 0.01) return false;
+    return true;
+  };
 
   // ------------------------------------------------------------ evaluate
   const archive = new Map();
   let evaluated = 0;
   const evaluate = (g) => {
     const ph = K.decode(spec, g);
-    const e = { g, ph, ...score(spec, ph, targets, baseDesc), idea: K.idea(spec, ph, focus), r: 0 };
+    const e = { g, ph, ...score(spec, ph, targets, baseDesc, basePh), idea: K.idea(spec, ph, focus), r: 0 };
     evaluated++;
     const key = K.key(ph);
     const prev = archive.get(key);
@@ -292,7 +404,12 @@ export function search({ state, wallId, target, cell, seed = 1, amount = 5, buil
   const W = K.weights(focus);
   const apart = (a, b) => Math.sqrt(a.reduce((s, x, i) => s + W[i] * (x - b[i]) ** 2, 0));
   const byRank = (rank) => [...archive.values()].sort((a, b) => rank(b) - rank(a));
-  const chosen = [byRank((e) => e.fitness)[0]];
+  // A: the best design, or the best one that honours the pick if it fits the
+  // feel nearly as well (a ceiling may still rise for a pure light pick when
+  // nothing else gets there, but then only because it had to).
+  const best = byRank((e) => e.fitness)[0];
+  const chosen = [byRank((e) => e.fitness).find((e) => honours(e) && e.match >= best.match - 0.15) ?? best];
+  const strict = honours(chosen[0]); // alternatives honour the pick too, unless A could not
   const penalty = (e) => {
     let p = 0;
     for (const c of chosen) {
@@ -322,14 +439,15 @@ export function search({ state, wallId, target, cell, seed = 1, amount = 5, buil
     const floor = Math.max(0.5, chosen[0].match - 0.25);
     const all = byRank(rank);
     const pick =
-      all.find((e) => !used.has(e.idea) && e.match >= floor && fresh(e)) ||
-      all.find((e) => e.match >= floor && chosen.every((c) => apart(e.desc, c.desc) >= 0.15) && fresh(e));
+      all.find((e) => !used.has(e.idea) && e.match >= floor && fresh(e) && (!strict || honours(e))) ||
+      all.find((e) => e.match >= floor && chosen.every((c) => apart(e.desc, c.desc) >= 0.15) && fresh(e) && (!strict || honours(e)));
     if (pick) chosen.push(pick);
   }
   const top = chosen.sort((a, b) => b.fitness - a.fitness);
 
   return {
     spec, cell, seed, amount, base, targets, log, evaluated,
+    refine: targets.refine, refinements: refinementsFor(cell, spec),
     reach: reach(top[0], targets, base, cell, K.notes, spec),
     ms: performance.now() - t0,
     top: top.map((e, i) => ({

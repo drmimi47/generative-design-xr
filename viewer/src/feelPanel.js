@@ -1,21 +1,26 @@
 import * as THREE from 'three';
 import { CELLS } from './generate/targets.js';
-import { cellAngle, amountAt } from './generate/feelField.js';
-import { FeelDial, LAYER, KIND, R_IN, RMAX } from './feelDial.js';
+import { cellAngle, amountAt, ghostReach } from './generate/feelField.js';
+import { FeelDial, LAYER, KIND, R_IN, RMAX, R_RIM } from './feelDial.js';
 import { LINE as LW, bloomBlur, diffuseBlur, syncLines } from './ui/lines.js';
 
 /**
  * The feel instrument: the dial alone, floating at the bottom centre of the
  * view, straight over the room (no card, no numbers).
  *
- *   [ Again   ]   ( feel dial )   [ A  92 % ]
- *   [ Discard ]                   [ B  88 % ]
- *                                 [ C  81 % ]
+ *                Much roomier, taller
+ *              More space, same daylight
+ *   [ Taller  ]                   [ A  92 % ]
+ *   [ Deeper  ]   ( feel dial )   [ B  88 % ]
+ *   [ Again   ]                   [ C  81 % ]
+ *   [ Discard ]
  *
  * The dial is a live spider diagram of how the room feels from where you
  * stand (feelDial.js). The same dial is the feel pad: after pinching a wall,
  * its eight directions and its centre are the nine feels; its four axis words
- * are always on, so the shape can be read. The last step adds small floating chips beside it.
+ * are always on, so the shape can be read.
+ * The last step adds small floating chips beside it: the options, and the
+ * optional "how" of the pick (search.refinementsFor) above Again / Discard.
  *
  * Parented to the camera so it is always in view; drawn on top of the room;
  * hit by the same laser as the walls (the hand can't click web page elements).
@@ -185,8 +190,7 @@ export class FeelPanel {
 
     this.mode = 'idle';
     this.showWords = true; // (kept for the controller; the axis words now always show, see update)
-    this.hint = '';
-    this.info = { live: null, room: null, wall: '', base: null, cell: null, targets: null, search: null, frame: null, choices: null };
+    this.info = { choices: null }; // the A / B / C options on show
     this.hoverKey = '';
     this.items = []; // interactive meshes for the current step
     this.fade = 0;
@@ -220,6 +224,9 @@ export class FeelPanel {
     this.dialGroup.add(this.guides, this.dial.mesh, this.words);
     this.hoverR = 0; // eased radius of the amount under the hand (dial units)
     this.hoverRGoal = 0;
+    this.hoverCell = null; // the direction under the hand (its ghost follows hoverR)
+    this.ghost = null; // the ghost row as last drawn (the request under the pointer)
+    this.activeHow = null; // the refinement chip of the search on show (stays lit)
     this.local = new THREE.Vector3();
     this.group.add(this.hit, this.dialGroup);
     this.overlayTargets = [this.hit]; // the laser tests these before the room
@@ -235,7 +242,9 @@ export class FeelPanel {
     // Canvas text needs the web fonts; redraw once they are in.
     // (Arimo is only fetched once something asks for it, so ask explicitly.)
     const fonts = document.fonts;
-    if (fonts) Promise.all([fonts.ready, fonts.load(`400 16px Arimo`), fonts.load(`500 16px Arimo`)]).catch(() => {}).then(() => this.#drawWords());
+    if (fonts) Promise.all([fonts.ready, fonts.load(`400 16px Arimo`), fonts.load(`500 16px Arimo`)]).catch(() => {}).then(() => {
+      this.#drawWords();
+    });
   }
 
   /** Meshes the laser should hit while a step is open (the dial disc too). */
@@ -243,28 +252,19 @@ export class FeelPanel {
     return [...this.items.map((i) => i.mesh), this.hit];
   }
 
-  /** The step text is no longer shown on the dial (kept for the HUD wiring). */
-  setHint(text) {
-    this.hint = text;
-  }
-
   // ------------------------------------------------------------ steps
   idle() {
-    this.info.base = this.info.cell = this.info.targets = this.info.search = this.info.frame = this.info.choices = null;
+    this.info.choices = null;
     this.dial.clearExtras();
     this.dial.layer(LAYER.LIVE, 1, 1);
     this.dial.uniforms.uProgress.value = -1;
     this.dial.uniforms.uHover.value = -1;
     this.hoverRGoal = this.hoverR = 0;
+    this.hoverCell = null;
     this.#step('idle');
   }
 
-  pad(wall, base, { built = false, edits = 0 } = {}) {
-    this.info.wall = wall;
-    this.info.built = built;
-    this.info.edits = edits;
-    this.info.base = base;
-    this.info.cell = this.info.targets = null;
+  pad() {
     this.dial.clearExtras();
     this.dial.layer(LAYER.LIVE, 1, 1);
     this.#step('pad');
@@ -288,30 +288,32 @@ export class FeelPanel {
     return { rho, amount: amountAt(rho) };
   }
 
-  /** The feel under the hand on the pad (null = none), its amount, targets and ghost lobe. */
-  padHover(cell, targets, ghost, amount = null, rho = 0) {
-    this.info.cell = cell;
-    this.info.targets = targets;
-    this.info.amount = amount;
+  /**
+   * The feel under the hand on the pad (null = none) and how far out it is
+   * (`rho`, dial units). The amount arc sits at that radius, and the dashed
+   * ghost (the request) runs along the arc across the sector and eases back
+   * into the current contour past it; both follow the same eased radius, so
+   * they meet exactly (see update).
+   */
+  padHover(cell, amount = null, rho = 0) {
     const u = this.dial.uniforms.uHover;
     const sector = !cell ? -1 : !cell.light && !cell.space ? 8 : sectorOf(cell);
-    if (sector >= 0 && sector < 8 && !(u.value >= 0 && u.value < 8)) this.hoverR = Math.min(rho, RMAX); // entering: no sweep from 0
+    if (sector >= 0 && sector < 8 && !(u.value >= 0 && u.value < 8)) this.hoverR = Math.min(Math.max(rho, R_IN), RMAX); // entering: no sweep from 0
     u.value = sector;
     // The arc sits where the amount is (amount 10 = the outer ring, RMAX).
-    this.hoverRGoal = sector >= 0 && sector < 8 && amount != null ? Math.min(rho, RMAX) : 0;
-    if (ghost) {
-      this.dial.set(LAYER.GHOST, ghost, { speed: 14 });
-      this.dial.layer(LAYER.GHOST, KIND.GHOST, 1);
-    } else {
-      this.dial.layer(LAYER.GHOST, KIND.GHOST, 0);
-    }
+    const on = sector >= 0 && sector < 8 && amount != null;
+    this.hoverRGoal = on ? Math.min(Math.max(rho, R_IN), RMAX) : 0;
+    this.hoverCell = on ? cell : null;
+    // Dashes are laid out from the pointed direction (kept through the search
+    // and the choice), so they sit symmetric about the arc.
+    if (on) this.dial.uniforms.uAnchor.value = sector * (Math.PI / 4);
+    if (!on) this.dial.layer(LAYER.GHOST, KIND.GHOST, 0);
   }
 
-  search({ title, wall, seed, ghost }) {
-    this.info.search = { title, wall, seed, n: 0 };
-    this.info.frame = null;
+  search({ ghost } = {}) {
     this.dial.uniforms.uHover.value = -1;
     this.hoverRGoal = this.hoverR = 0;
+    this.hoverCell = null;
     this.dial.uniforms.uProgress.value = 0;
     this.dial.clearExtras();
     if (ghost) {
@@ -321,12 +323,7 @@ export class FeelPanel {
     this.#step('search');
   }
 
-  searchReady(result) {
-    if (this.info.search) this.info.search.n = result.log.filter((g) => g.phase === 'A').length;
-  }
-
-  searchFrame(frame, progress) {
-    this.info.frame = frame;
+  searchProgress(progress) {
     this.dial.uniforms.uProgress.value = progress;
   }
 
@@ -341,8 +338,14 @@ export class FeelPanel {
     }
   }
 
-  choices(options, title, note, base) {
-    this.info.choices = { options, title, note, base, hovered: options[0]?.id };
+  /**
+   * The options on show, plus the optional "how" of the pick: `how` lists
+   * the refinements on offer ({ id, label }, search.refinementsFor), `active`
+   * the one this search was asked with. They stack above Again / Discard.
+   */
+  choices(options, { how = [], active = null } = {}) {
+    this.info.choices = { options };
+    this.hoverCell = null;
     this.dial.uniforms.uProgress.value = -1;
     this.dial.clearExtras();
     this.dial.layer(LAYER.LIVE, 1, 0.3);
@@ -353,10 +356,20 @@ export class FeelPanel {
     options.forEach((o, i) => {
       this.#chip(optionTexture(o, false), optionTexture(o, true), o.id, x, top - i * (OPT.h + OPT.gap), OPT);
     });
-    // Again / Discard on the left.
-    const bx = -(DIAL / 2 + SIDE_GAP + BTN.w / 2), by = (BTN.h + BTN.gap) / 2;
-    this.#chip(buttonTexture('Again', false), buttonTexture('Again', true), 'again', bx, by, BTN);
-    this.#chip(buttonTexture('Discard', false), buttonTexture('Discard', true), 'discard', bx, -by, BTN);
+    // On the left: the "how" refinements (if any), then Again / Discard,
+    // stacked about the dial's centre line, with a little more air between the groups.
+    const bx = -(DIAL / 2 + SIDE_GAP + BTN.w / 2);
+    const rows = [...how.map((r) => [r.label, `how:${r.id}`]), ['Again', 'again'], ['Discard', 'discard']];
+    const split = how.length ? 0.012 : 0;
+    let y = ((rows.length - 1) * (BTN.h + BTN.gap) + split) / 2;
+    rows.forEach(([label, id], i) => {
+      if (i === how.length && i > 0) y -= split;
+      this.#chip(buttonTexture(label, false), buttonTexture(label, true), id, bx, y, BTN);
+      y -= BTN.h + BTN.gap;
+    });
+    this.activeHow = active ? `how:${active}` : null;
+    this.hoverKey = null; // re-apply highlights (the active refinement)
+    this.setHover();
   }
 
   /** The top 3 as white contours (A solid, B dashed, C dotted); the previewed one is heavier. */
@@ -370,19 +383,16 @@ export class FeelPanel {
         this.dial.layer(row, KIND.OPTION, o.id === previewed ? 0.95 : 0.4, STYLES[o.id] ?? 0);
       } else this.dial.layer(row, KIND.OFF, 0);
     }
-    if (this.info.choices) this.info.choices.hovered = previewed;
   }
 
   // ------------------------------------------------------------ live input
-  setLive(field, room) {
-    this.info.live = field;
-    this.info.room = room;
+  setLive(field) {
     this.dial.set(LAYER.LIVE, field.reach);
   }
 
   /** Highlight chips (e.g. the previewed option + the one under the hand). */
   setHover(...ids) {
-    const on = ids.filter(Boolean);
+    const on = [...ids, this.activeHow].filter(Boolean); // the refinement in use stays lit
     const key = on.join('|');
     if (key === this.hoverKey) return;
     this.hoverKey = key;
@@ -405,7 +415,7 @@ export class FeelPanel {
       g.strokeStyle = '#fff';
       g.lineWidth = m(LW.regular) * k;
       luminous(g, k, () => {
-        for (const r of [R_IN, 0.985]) { g.beginPath(); g.arc(c, c, r * c, 0, Math.PI * 2); g.stroke(); }
+        for (const r of [R_IN, R_RIM]) { g.beginPath(); g.arc(c, c, r * c, 0, Math.PI * 2); g.stroke(); }
       }, { stroke: LW.regular });
     }).tex;
   }
@@ -446,6 +456,7 @@ export class FeelPanel {
     }
     this.items = [];
     this.hoverKey = '';
+    this.activeHow = null;
   }
 
   /** An invisible hit target (the dial's sectors). */
@@ -525,6 +536,16 @@ export class FeelPanel {
 
     this.group.updateMatrixWorld(true);
     this.#syncSurface();
+    // The amount arc follows the hand in and out, smoothly; the ghost is
+    // rebuilt from the same eased radius every frame, so its run across the
+    // sector is the arc itself (no lag between the two).
+    this.hoverR += (this.hoverRGoal - this.hoverR) * (1 - Math.exp(-dt * 18));
+    this.dial.uniforms.uHoverR.value = this.hoverRGoal > 0 ? this.hoverR : 0;
+    if (this.hoverCell && this.hoverRGoal > 0) {
+      this.ghost = ghostReach(this.dial.cur[LAYER.LIVE], this.hoverCell, null, this.hoverR);
+      this.dial.set(LAYER.GHOST, this.ghost, { snap: true });
+      this.dial.layer(LAYER.GHOST, KIND.GHOST, 1);
+    }
     this.dial.update(dt, time);
 
     // Fade the step's chips in; the axis words live only on the pad.
@@ -535,8 +556,5 @@ export class FeelPanel {
     // Always shown (idle, searching, choosing): they're the axes the gradient is read against.
     wo.opacity += (1 - wo.opacity) * (1 - Math.exp(-dt * 8));
     this.words.visible = wo.opacity > 0.004;
-    // The amount arc follows the hand in and out, smoothly.
-    this.hoverR += (this.hoverRGoal - this.hoverR) * (1 - Math.exp(-dt * 18));
-    this.dial.uniforms.uHoverR.value = this.hoverRGoal > 0 ? this.hoverR : 0;
   }
 }
