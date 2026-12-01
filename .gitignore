@@ -1,0 +1,15 @@
+.venv/
+__pycache__/
+node_modules/
+viewer/dist/
+exchange/*.json
+exchange/*.tmp
+*.3dmbak
+*.rhl
+grasshopper/build.log
+
+# Large / private files kept out of the public repo
+*.mp4
+*.pdf
+# Downloaded by setup.ps1
+vision/models/*.task

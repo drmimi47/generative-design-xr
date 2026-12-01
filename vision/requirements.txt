@@ -1,0 +1,4 @@
+mediapipe>=1.2
+opencv-python>=4.10
+websockets>=13
+numpy>=2.0

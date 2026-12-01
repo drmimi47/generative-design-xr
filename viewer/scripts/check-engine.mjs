@@ -1,0 +1,576 @@
+// Checks for the generative engine (no browser, no dependencies):
+//   node viewer/scripts/check-engine.mjs
+import { createState, cloneState, LIMITS, WALLS, wallFrame, openingUV, moveWall, skylightRects, MAX_SKY } from '../src/generate/model.js';
+import { viewFactor, viewFactorH, daylight, space } from '../src/generate/metrics.js';
+import { makeSpec, decode, descriptor, GENES, BUILD } from '../src/generate/genome.js';
+import { makeCeilingSpec, decodeCeiling, encodeCeiling, applyCeiling, ceilingDescriptor, CEIL_GENES, SKY } from '../src/generate/ceiling.js';
+import { search, distance } from '../src/generate/search.js';
+import { CELLS, cellTitle, targetsFor } from '../src/generate/targets.js';
+import { viewFactorV, viewFactorSkyV, feelField, feelReference, leaning, ghostReach, amountAt, amountRadius, clampAmount, DIAL_R } from '../src/generate/feelField.js';
+import { openingRects } from '../src/generate/model.js';
+import { morph, ease } from '../src/generate/tween.js';
+
+let failures = 0;
+const ok = (cond, msg) => {
+  console.log(`${cond ? '  ok ' : ' FAIL'}  ${msg}`);
+  if (!cond) failures++;
+};
+const section = (t) => console.log(`\n${t}`);
+
+// Deterministic RNG for the checks themselves.
+let seed = 12345;
+const rnd = () => ((seed = (seed * 1664525 + 1013904223) >>> 0) / 4294967296);
+
+// ------------------------------------------------------------ view factor
+section('Daylight view factor vs Monte Carlo (cosine-weighted rays)');
+function monteCarlo(px, py, pz, r, n = 400000) {
+  const nx = -r.uz, nz = r.ux; // wall-plane normal (horizontal)
+  let hits = 0;
+  for (let i = 0; i < n; i++) {
+    const u1 = rnd(), u2 = rnd();
+    const rr = Math.sqrt(u1), phi = 2 * Math.PI * u2;
+    const dx = rr * Math.cos(phi), dz = rr * Math.sin(phi), dy = Math.sqrt(1 - u1);
+    const den = dx * nx + dz * nz;
+    if (Math.abs(den) < 1e-12) continue;
+    const t = ((r.x - px) * nx + (r.z - pz) * nz) / den;
+    if (t <= 0) continue;
+    const hx = px + dx * t, hy = py + dy * t, hz = pz + dz * t;
+    const s = (hx - r.x) * r.ux + (hz - r.z) * r.uz;
+    if (s >= 0 && s <= r.w && hy >= r.v0 && hy <= r.v1) hits++;
+  }
+  return hits / n;
+}
+const fixtures = [
+  { r: { x: -1, z: -3, ux: 1, uz: 0, w: 2, v0: 0.9, v1: 2.4 }, p: [0, 0.8, 0] },
+  { r: { x: -1, z: -3, ux: 1, uz: 0, w: 2, v0: 0.0, v1: 2.6 }, p: [1.5, 0.8, -1] },
+  { r: { x: 3.6, z: -2, ux: 0, uz: 1, w: 3, v0: 1.5, v1: 2.5 }, p: [-2, 0.8, 1] },
+  { r: { x: 2, z: 3, ux: -1, uz: 0, w: 1.2, v0: 1.0, v1: 2.2 }, p: [0.5, 0.8, 0.5] },
+];
+for (const { r, p } of fixtures) {
+  const exact = viewFactor(p[0], p[1], p[2], r);
+  const mc = monteCarlo(p[0], p[1], p[2], r);
+  const rel = Math.abs(exact - mc) / mc;
+  ok(rel < 0.03, `F = ${exact.toFixed(5)} vs MC ${mc.toFixed(5)} (${(rel * 100).toFixed(2)} %)`);
+}
+
+// ------------------------------------------------------------ genome validity
+section('Every decoded genome is buildable');
+function validRoom(state) {
+  const problems = [];
+  for (const id of WALLS) {
+    const f = wallFrame(state, id);
+    const uvs = state.walls[id].openings.map((o) => openingUV(f, o)).sort((a, b) => a[0] - b[0]);
+    for (const [u0, v0, u1, v1] of uvs) {
+      if (u0 < -1e-6 || u1 > f.length + 1e-6) problems.push(`${id}: outside wall`);
+      if (v0 < -1e-6 || v1 > state.height + 1e-6) problems.push(`${id}: above ceiling`);
+    }
+    for (let i = 1; i < uvs.length; i++) if (uvs[i][0] < uvs[i - 1][2] - 1e-6) problems.push(`${id}: overlap`);
+  }
+  const { x0, x1, z0, z1 } = state.bounds;
+  for (const L of [x1 - x0, z1 - z0]) if (L < LIMITS.dimMin - 1e-6 || L > LIMITS.dimMax + 1e-6) problems.push('room size');
+  // Skylights: inside the ceiling, 0.3 m from every wall, 0.6..3 m, 0.6 m apart, at most 2.
+  const sk = state.ceiling?.openings ?? [];
+  if (sk.length > MAX_SKY) problems.push('too many skylights');
+  const m = LIMITS.corner - 1e-6;
+  for (const o of sk) {
+    if (o.x0 < x0 + m || o.x1 > x1 - m || o.z0 < z0 + m || o.z1 > z1 - m) problems.push('skylight near a wall');
+    for (const L of [o.x1 - o.x0, o.z1 - o.z0]) if (L < SKY.min - 1e-6 || L > SKY.max + 1e-6) problems.push('skylight size');
+  }
+  for (let i = 0; i < sk.length; i++) for (let j = i + 1; j < sk.length; j++) {
+    const a = sk[i], b = sk[j], g = SKY.gap - 1e-6;
+    if (!(a.x1 + g <= b.x0 || b.x1 + g <= a.x0 || a.z1 + g <= b.z0 || b.z1 + g <= a.z0)) problems.push('skylights too close');
+  }
+  return problems;
+}
+{
+  const base = createState();
+  base.walls.east.openings.push({ a0: -1.0, a1: 0.2, v0: 0.9, v1: 2.2, type: 'window' });
+  base.walls.north.openings.push({ a0: 1.0, a1: 2.0, v0: 0, v1: 2.1, type: 'doorway' });
+  let bad = 0, windowsSeen = 0;
+  for (const wall of WALLS) {
+    const spec = makeSpec(base, wall);
+    for (let i = 0; i < 2000; i++) {
+      const g = new Float64Array(GENES).map(() => rnd());
+      const ph = decode(spec, g);
+      windowsSeen += ph.windows.length;
+      const { corner, gap, headGap, minWin } = LIMITS;
+      const errs = [];
+      if (ph.d < spec.dMin - 1e-9 || ph.d > spec.dMax + 1e-9) errs.push('d range');
+      if (ph.h < spec.hMin - 1e-9 || ph.h > spec.hMax + 1e-9) errs.push('h range');
+      const all = [...spec.fixed, ...ph.windows].sort((a, b) => a.u0 - b.u0);
+      for (const w of ph.windows) {
+        if (w.u0 < corner - 1e-9 || w.u1 > spec.len - corner + 1e-9) errs.push('corner');
+        if (w.v1 > ph.h - headGap + 1e-9) errs.push('head');
+        if (w.v1 - w.v0 < minWin - 1e-9) errs.push('height');
+        if (w.v0 < -1e-9) errs.push('sill');
+      }
+      for (let k = 1; k < all.length; k++) if (all[k].u0 < all[k - 1].u1 + gap - 1e-6) errs.push('gap');
+      // decode() repairs the genes in place: decoding again must give the same result
+      const again = decode(spec, g);
+      const r9 = (o) => JSON.stringify(o, (k, v) => (typeof v === 'number' ? Math.round(v * 1e9) / 1e9 : v));
+      if (r9(again) !== r9(ph)) errs.push('not idempotent');
+      if (errs.length) bad++;
+    }
+  }
+  ok(bad === 0, `8000 random genomes on 4 walls, ${bad} invalid (${windowsSeen} windows placed)`);
+}
+
+// Pulling a wall in must stop short of openings on the walls it meets.
+{
+  const s = createState();
+  s.walls.east.openings.push({ a0: -2.5, a1: -1.5, v0: 1, v1: 2, type: 'window' }); // z near the north wall
+  const spec = makeSpec(s, 'north');
+  // north wall at z0 = -3; opening starts at z = -2.5 -> may move in by at most 0.2 m (0.3 m corner)
+  ok(Math.abs(spec.dMin - -0.2) < 1e-9, `north wall can pull in ${(-spec.dMin).toFixed(2)} m before the east window (expect 0.20)`);
+}
+
+// ------------------------------------------------------------ search
+section('Search: determinism, diversity, speed');
+const blank = createState();
+const r1 = search({ state: blank, wallId: 'north', cell: CELLS[2], seed: 7 });
+const r2 = search({ state: blank, wallId: 'north', cell: CELLS[2], seed: 7 });
+ok(
+  JSON.stringify(r1.top.map((t) => [t.caption, t.fitness])) === JSON.stringify(r2.top.map((t) => [t.caption, t.fitness])),
+  'same seed -> same top 3'
+);
+ok(r1.top.length === 3, `top 3 returned (${r1.top.length})`);
+// Each pair must read as a different design: a different idea (space lever /
+// main window type), or clearly apart in descriptor space. Checked for every
+// pad cell, since this is what the person chooses between.
+for (const [ci, cell] of CELLS.entries()) {
+  const r = ci === 2 ? r1 : search({ state: blank, wallId: 'north', cell, seed: 7 });
+  const descs = r.top.map((t) => descriptor(r.spec, t.ph));
+  let pairs = 0, distinct = 0;
+  for (let i = 0; i < r.top.length; i++) for (let j = i + 1; j < r.top.length; j++) {
+    pairs++;
+    if (r.top[i].idea !== r.top[j].idea || distance(descs[i], descs[j]) >= 0.15) distinct++;
+  }
+  // Fewer than 3 only when there is honestly nothing else to offer (flagged).
+  ok((r.top.length === 3 || r.reach.limited) && distinct === pairs,
+    `${cellTitle(cell).padEnd(22)} ${r.top.map((t) => `${t.id} ${Math.round(t.match * 100)}% "${t.caption}"`).join('  |  ')}`);
+}
+for (const t of r1.top) ok(validRoom(t.state).length === 0, `option ${t.id} is a valid room`);
+
+const times = [];
+for (let i = 0; i < 9; i++) times.push(search({ state: blank, wallId: WALLS[i % 4], cell: CELLS[i], seed: i + 1 }).ms);
+times.sort((a, b) => a - b);
+const median = times[4];
+console.log(`        search time: median ${median.toFixed(1)} ms, max ${times[8].toFixed(1)} ms, ${r1.evaluated} options per search`);
+ok(median < 30, 'median search under 30 ms');
+
+// ------------------------------------------------------------ targets per cell
+section('Every pad cell lands near its target');
+function table(state, label, wallId, { reachable = () => true } = {}) {
+  console.log(`  ${label} (wall ${wallId}): daylight ${daylight(state).avg.toFixed(2)} %, volume ${space(state).volume.toFixed(0)} m3`);
+  for (const cell of CELLS) {
+    const r = search({ state, wallId, cell, seed: 3 });
+    const best = r.top[0];
+    const line =
+      `${cellTitle(cell).padEnd(22)} DF ${r.base.df.toFixed(2)} -> ${best.df.toFixed(2)} (target ${r.targets.df.toFixed(2)})  ` +
+      `V ${r.base.volume.toFixed(0)} -> ${best.volume.toFixed(0)} (target ${r.targets.volume.toFixed(0)})  match ${(best.match * 100).toFixed(0)} %`;
+    if (reachable(cell)) ok(best.match >= 0.6, line);
+    // Not fully reachable: either it still gets close, or it says why not.
+    else ok(best.match >= 0.6 || r.reach.limited, `${line}${r.reach.limited ? `  [flagged: ${r.reach.note}]` : ''}`);
+  }
+}
+table(blank, 'blank room', 'north');
+{
+  // A lived-in room: a built south window plus a window on the wall being edited.
+  const lived = cloneState(blank);
+  lived.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  lived.walls.south.locked = true;
+  lived.walls.east.openings.push({ a0: -1, a1: 0.5, v0: 1.0, v1: 2.3, type: 'window' });
+  table(lived, 'room with two windows', 'east');
+}
+{
+  // Most light comes from a BUILT wall: the east wall alone cannot make it much
+  // dimmer. The search must say so instead of pretending.
+  const bright = cloneState(blank);
+  bright.walls.south.openings.push({ a0: -2.5, a1: 2.5, v0: 0.3, v1: 2.6, type: 'window' });
+  bright.walls.south.locked = true;
+  table(bright, 'light from a built wall', 'east', { reachable: (c) => c.light >= 0 });
+}
+
+// ------------------------------------------------------------ feel dial
+section('Feel dial: vertical view factor vs Monte Carlo, and what it reads');
+{
+  // Cosine-weighted rays around a horizontal receiver normal.
+  const mcV = (e, nx, nz, r, n = 300000) => {
+    const tx = -nz, tz = nx; // horizontal tangent; the other tangent is +Y
+    const wx = -r.uz, wz = r.ux; // wall-plane normal
+    let hits = 0;
+    for (let i = 0; i < n; i++) {
+      const u1 = rnd(), u2 = rnd();
+      const rr = Math.sqrt(u1), phi = 2 * Math.PI * u2, c = Math.sqrt(1 - u1);
+      const dx = nx * c + tx * rr * Math.cos(phi), dy = rr * Math.sin(phi), dz = nz * c + tz * rr * Math.cos(phi);
+      const den = dx * wx + dz * wz;
+      if (Math.abs(den) < 1e-12) continue;
+      const t = ((r.x - e.x) * wx + (r.z - e.z) * wz) / den;
+      if (t <= 0) continue;
+      const hx = e.x + dx * t, hy = e.y + dy * t, hz = e.z + dz * t;
+      const u = (hx - r.x) * r.ux + (hz - r.z) * r.uz;
+      if (u >= 0 && u <= r.w && hy >= r.v0 && hy <= r.v1) hits++;
+    }
+    return hits / n;
+  };
+  const st = createState();
+  st.walls.north.openings.push({ a0: -1.2, a1: 1.2, v0: 0.9, v1: 2.4, type: 'window' });
+  const [r] = openingRects(st);
+  const e = { x: 0.4, y: 1.6, z: 1.2 };
+  for (const [label, yaw] of [['facing it', 0], ['at 50 deg', 0.87], ['side-on', Math.PI / 2]]) {
+    const nx = -Math.sin(yaw), nz = -Math.cos(yaw);
+    const a = viewFactorV(e.x, e.y, e.z, nx, nz, r), b = mcV(e, nx, nz, r);
+    ok(Math.abs(a - b) < 0.004 + 0.03 * b, `window ${label}: exact ${a.toFixed(4)} vs MC ${b.toFixed(4)}`);
+  }
+
+  const blank = createState();
+  const spawn = { x: 0, y: 1.6, z: 1.2 };
+  const ref = feelReference(blank, spawn, 0);
+  const max = (f) => Math.max(...f.reach);
+  const f0 = feelField(blank, spawn, 0, ref);
+  ok(max(f0) < 0.15 && !leaning(f0.mean), `neutral where you start (max reach ${max(f0).toFixed(2)})`);
+  ok(!f0.resolved, 'light is unresolved until the room has an opening');
+  const near = feelField(blank, { x: 0, y: 1.6, z: -2.5 }, 0, ref);
+  ok(near.mean[1] < -0.4 && leaning(near.mean)?.id === 'cozy', `facing a wall up close reads Cozier (${leaning(near.mean)?.id})`);
+  const lit = createState();
+  lit.walls.north.openings.push({ a0: -1.6, a1: 1.6, v0: 0.6, v1: 2.6, type: 'window' });
+  const at = feelField(lit, { x: 0, y: 1.6, z: -1.5 }, 0, ref);
+  const away = feelField(lit, { x: 0, y: 1.6, z: -1.5 }, Math.PI, ref);
+  ok(at.mean[0] > 0.3 && away.mean[0] < at.mean[0] - 0.5, `facing the window reads brighter than facing away (${at.mean[0].toFixed(2)} vs ${away.mean[0].toFixed(2)})`);
+  ok(at.ahead.depth > 6, `a window at eye height lets you see out (depth ahead ${at.ahead.depth.toFixed(1)} m)`);
+
+  // Pad amount: how far out you pick a direction (1 near the hollow .. 10 at the rim).
+  const cell = (id) => CELLS.find((c) => c.id === id);
+  ok(amountAt(DIAL_R.IN - 0.01) === null && amountAt(DIAL_R.IN) === 1 && amountAt(DIAL_R.MAX) === 10 && amountAt(0.99) === 10
+    && Math.abs(amountAt(amountRadius(5)) - 5) < 1e-9, 'amount: hollow = new take, 1 at the hollow .. 10 at the outer ring');
+  ok(clampAmount(-3) === 1 && clampAmount(42) === 10 && clampAmount(NaN) === 5, 'amount is clamped to 1..10 (default 5)');
+  const tip = (a) => { const g = ghostReach(f0.reach, cell('bright'), a); return g[0]; };
+  ok(tip(1) <= tip(5) && tip(5) < tip(10) && tip(10) === 1, `the ghost tip grows with the amount (${tip(1).toFixed(2)} / ${tip(5).toFixed(2)} / ${tip(10).toFixed(2)})`);
+}
+
+section('Pad amount scales the target (5 = one step)');
+{
+  const cell = (id) => CELLS.find((c) => c.id === id);
+  const base = { df: 1.2, volume: 120 };
+  for (const id of ['bright', 'dim-roomy']) {
+    const t5 = targetsFor(cell(id), base, 5), t0 = targetsFor(cell(id), base);
+    ok(t5.df === t0.df && t5.volume === t0.volume, `${id}: amount 5 is the default step`);
+  }
+  const dist = (t) => Math.abs(Math.log((t.df + 0.3) / (base.df + 0.3))) + Math.abs(Math.log(t.volume / base.volume));
+  for (const id of ['bright', 'cozy']) {
+    const [d1, d5, d10] = [1, 5, 10].map((a) => dist(targetsFor(cell(id), base, a)));
+    ok(d1 < d5 && d5 < d10, `${id}: amount 1 < 5 < 10 away from the room (${d1.toFixed(2)} < ${d5.toFixed(2)} < ${d10.toFixed(2)})`);
+  }
+  const b5 = targetsFor(cell('bright'), base, 5).df;
+  ok(Math.abs(b5 - Math.max((1.5) * 1.6 - 0.3, 2.2, 2)) < 1e-9, `brighter at 5 is today's step (1.2 -> ${b5.toFixed(2)} %)`);
+  ok(targetsFor(cell('bright'), { df: 9, volume: 100 }, 10).df <= 10 && targetsFor(cell('dim'), { df: 0.5, volume: 100 }, 10).df >= 0,
+    'daylight targets stay within 0..10 %');
+  ok(targetsFor(cell('cozy'), base, 99).volume === targetsFor(cell('cozy'), base, 10).volume, 'amount above 10 is clamped');
+}
+
+// ------------------------------------------------------------ reopening a built wall
+section('Reopening a built wall');
+{
+  const st = createState();
+  st.walls.west.openings.push({ a0: -1, a1: 0.6, v0: 0.9, v1: 2.2, type: 'window' });
+  st.walls.west.locked = true;
+  st.ceilingLocked = true;
+  st.ceilingBy = 'west';
+  ok(makeSpec(st, 'west').heightFree, 'the wall that set the ceiling may change it again');
+  ok(!makeSpec(st, 'east').heightFree, 'another wall leaves the built ceiling alone');
+  const again = search({ state: st, wallId: 'west', cell: CELLS.find((c) => c.id === 'roomy'), seed: 3 });
+  ok(again.top.length > 0 && again.top.every((o) => validRoom(o.state).length === 0), `a built wall reshapes into valid rooms (${again.top.length} options)`);
+  ok(cloneState(st).ceilingBy === 'west', 'cloneState keeps who set the ceiling');
+}
+
+// ------------------------------------------------------------ buildable rules
+section('Buildable rules: results snap to sizes a builder would quote');
+{
+  const on = (x, q) => Math.abs(x / q - Math.round(x / q)) < 1e-6;
+  const lived = createState();
+  lived.walls.south.openings.push({ a0: -2.5, a1: 2.5, v0: 0.3, v1: 2.6, type: 'window' });
+  lived.walls.south.locked = true;
+  let bad = 0, n = 0, mOn = 0, mOff = 0, runs = 0;
+  for (const st of [createState(), lived]) {
+    for (const wallId of ['north', 'east', 'west']) {
+      for (const cell of CELLS) {
+        const r = search({ state: st, wallId, cell, seed: 7 });
+        const free = search({ state: st, wallId, cell, seed: 7, buildable: false });
+        mOn += r.top[0].match; mOff += free.top[0].match; runs++;
+        const f0 = wallFrame(st, wallId);
+        for (const o of r.top) {
+          n++;
+          const f = wallFrame(o.state, wallId);
+          const wins = o.state.walls[wallId].openings.filter((p) => p.type === 'window').map((p) => openingUV(f, p)).sort((a, b) => a[0] - b[0]);
+          const L1 = f.length, d = (L1 - f0.length);
+          const dh = o.state.height - st.height;
+          const ok =
+            wins.every(([u0, v0, u1, v1]) => BUILD.widths.some((w) => Math.abs(u1 - u0 - w) < 1e-6) && on(u0, BUILD.module) && BUILD.sills.some((s) => Math.abs(v0 - s) < 1e-6)) &&
+            wins.every((w, i) => i === 0 || w[0] - wins[i - 1][2] >= BUILD.pier - 1e-6) &&
+            (Math.abs(dh) < 1e-6 || Math.abs(dh) >= BUILD.minCeilingChange - 1e-6);
+          if (!ok) { bad++; if (bad < 4) console.log('   off-grid:', wallId, cell.id, JSON.stringify(wins.map((w) => w.map((x) => +x.toFixed(3)))), 'dh', dh.toFixed(3), 'd', d.toFixed(3)); }
+        }
+      }
+    }
+  }
+  ok(bad === 0, `every option is on the module, from the catalogue, with 60 cm piers (${n - bad}/${n})`);
+  const a = (mOn / runs) * 100, b = (mOff / runs) * 100;
+  ok(a > b - 6, `snapping costs little accuracy: mean best match ${a.toFixed(1)} % buildable vs ${b.toFixed(1)} % free`);
+}
+
+// ------------------------------------------------------------ ceiling: skylight view factors
+section('Skylight view factors vs Monte Carlo');
+{
+  // Horizontal receiver (a desk), cosine-weighted rays up through the ceiling plane.
+  const mcH = (p, s, n = 400000) => {
+    let hits = 0;
+    const c = s.y - p[1];
+    for (let i = 0; i < n; i++) {
+      const u1 = rnd(), u2 = rnd();
+      const rr = Math.sqrt(u1), phi = 2 * Math.PI * u2, dy = Math.sqrt(1 - u1);
+      if (dy < 1e-9) continue;
+      const t = c / dy;
+      const hx = p[0] + rr * Math.cos(phi) * t, hz = p[2] + rr * Math.sin(phi) * t;
+      if (hx >= s.x0 && hx <= s.x1 && hz >= s.z0 && hz <= s.z1) hits++;
+    }
+    return hits / n;
+  };
+  const sky = [
+    { s: { x0: -0.6, x1: 0.6, z0: -0.6, z1: 0.6, y: 3.0 }, p: [0, 0.8, 0], label: 'under its centre' },
+    { s: { x0: -0.6, x1: 0.6, z0: -0.6, z1: 0.6, y: 3.0 }, p: [2.1, 0.8, -1.4], label: 'off to one side' },
+    { s: { x0: 0.3, x1: 3.3, z0: -1.5, z1: -0.6, y: 3.6 }, p: [1.0, 0.8, -1.0], label: 'long one, under an edge' },
+    { s: { x0: -3.0, x1: -1.2, z0: 1.0, z1: 2.4, y: 2.7 }, p: [2.5, 0.8, -2.0], label: 'far corner' },
+  ];
+  for (const { s, p, label } of sky) {
+    const exact = viewFactorH(p[0], p[1], p[2], s), mc = mcH(p, s);
+    const rel = Math.abs(exact - mc) / mc;
+    ok(rel < 0.03, `desk ${label.padEnd(24)} F = ${exact.toFixed(5)} vs MC ${mc.toFixed(5)} (${(rel * 100).toFixed(2)} %)`);
+  }
+
+  // Vertical receiver (the eyes), cosine-weighted rays around a horizontal normal.
+  const mcV = (e, nx, nz, s, n = 400000) => {
+    const tx = -nz, tz = nx;
+    let hits = 0;
+    for (let i = 0; i < n; i++) {
+      const u1 = rnd(), u2 = rnd();
+      const rr = Math.sqrt(u1), phi = 2 * Math.PI * u2, c = Math.sqrt(1 - u1);
+      const dx = nx * c + tx * rr * Math.cos(phi), dy = rr * Math.sin(phi), dz = nz * c + tz * rr * Math.cos(phi);
+      if (dy <= 1e-9) continue;
+      const t = (s.y - e.y) / dy;
+      const hx = e.x + dx * t, hz = e.z + dz * t;
+      if (hx >= s.x0 && hx <= s.x1 && hz >= s.z0 && hz <= s.z1) hits++;
+    }
+    return hits / n;
+  };
+  const s = { x0: -0.9, x1: 0.9, z0: -2.1, z1: -0.6, y: 3.0 };
+  const e = { x: 0.3, y: 1.6, z: 0.4 };
+  for (const [label, yaw] of [['facing toward it', 0], ['at 60 deg', 1.05], ['side-on', Math.PI / 2], ['under it, facing away', Math.PI]]) {
+    const ee = label.startsWith('under') ? { x: 0, y: 1.6, z: -1.2 } : e;
+    const nx = -Math.sin(yaw), nz = -Math.cos(yaw);
+    const a = viewFactorSkyV(ee.x, ee.y, ee.z, nx, nz, s), b = mcV(ee, nx, nz, s);
+    ok(Math.abs(a - b) < 0.002 + 0.03 * b, `eyes ${label.padEnd(22)} exact ${a.toFixed(4)} vs MC ${b.toFixed(4)}`);
+  }
+
+  // The skylight term is in the work-plane average, and a skylight lights the dial.
+  const st = createState();
+  const before = daylight(st).avg;
+  st.ceiling.openings.push({ x0: -0.6, x1: 0.6, z0: -0.6, z1: 0.6, type: 'skylight' });
+  const after = daylight(st);
+  ok(before === 0 && after.avg > 1 && after.irc > 0 && after.roof > 1.4, `one 1.2 x 1.2 m skylight: daylight 0 -> ${after.avg.toFixed(2)} % (reflected ${after.irc.toFixed(2)} %)`);
+  const ref = feelReference(createState(), { x: 0, y: 1.6, z: 1.2 }, 0);
+  const lit = feelField(st, { x: 0, y: 1.6, z: 1.2 }, 0, ref);
+  ok(lit.resolved && lit.mean[0] > 0, `a skylight resolves the dial's light axis and reads brighter (${lit.mean[0].toFixed(2)})`);
+  // Old states (before skylights) have no `ceiling` at all.
+  const old = createState();
+  delete old.ceiling;
+  old.walls.north.openings.push({ a0: -1, a1: 1, v0: 0.9, v1: 2.4, type: 'window' });
+  const oldOk = daylight(old).avg > 0 && cloneState(old).ceiling.openings.length === 0 && skylightRects(old).length === 0 &&
+    search({ state: old, wallId: 'east', cell: CELLS[5], seed: 2 }).top.length > 0 && search({ state: old, target: 'ceiling', cell: CELLS[5], seed: 2 }).top.length > 0;
+  ok(oldOk, 'a state from before skylights (no `ceiling`) still scores, clones and searches');
+}
+
+// ------------------------------------------------------------ ceiling genome
+section('Ceiling genome: every decoded ceiling is buildable');
+{
+  const lived = createState();
+  lived.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  const narrow = createState({ width: 2.4, depth: 9 });
+  const on = (x, q, o = 0) => Math.abs((x - o) / q - Math.round((x - o) / q)) < 1e-6;
+  let bad = 0, seen = 0, n = 0;
+  for (const st of [createState(), lived, narrow]) {
+    const spec = makeCeilingSpec(st);
+    for (let i = 0; i < 2000; i++) {
+      const g = new Float64Array(CEIL_GENES).map(() => rnd());
+      const ph = decodeCeiling(spec, g);
+      const room = applyCeiling(spec, ph);
+      const errs = validRoom(room);
+      n++;
+      seen += ph.skylights.length;
+      if (ph.h < spec.hMin - 1e-9 || ph.h > spec.hMax + 1e-9) errs.push('h range');
+      if (ph.h < spec.maxHead + LIMITS.headGap - 1e-9 && ph.h !== spec.h0) errs.push('below a window head');
+      if (ph.h !== spec.h0 && !on(ph.h, BUILD.ceilingGrid)) errs.push('h off grid');
+      if (ph.h !== spec.h0 && Math.abs(ph.h - spec.h0) < BUILD.minCeilingChange - 1e-9) errs.push('tiny ceiling change');
+      for (const r of ph.skylights) {
+        if (!SKY.sizes.some((w) => Math.abs(r.x1 - r.x0 - w) < 1e-6) || !SKY.sizes.some((w) => Math.abs(r.z1 - r.z0 - w) < 1e-6)) errs.push('size not standard');
+        if (!on(r.x0, BUILD.module, st.bounds.x0) || !on(r.z0, BUILD.module, st.bounds.z0)) errs.push('off module');
+      }
+      const r9 = (o) => JSON.stringify(o, (k, v) => (typeof v === 'number' ? Math.round(v * 1e9) / 1e9 : v));
+      if (r9(decodeCeiling(spec, g)) !== r9(ph)) errs.push('not idempotent');
+      if (errs.length) { bad++; if (bad < 4) console.log('   bad ceiling:', errs.join(', ')); }
+    }
+  }
+  ok(bad === 0, `${n} random ceiling genomes in 3 rooms, ${bad} invalid (${seen} skylights placed)`);
+
+  // encode() starts the search as built.
+  const built = cloneState(lived);
+  built.height = 3.3;
+  built.ceiling.openings.push({ x0: -2.4, x1: -1.2, z0: -1.8, z1: 0.6, type: 'skylight' }, { x0: 0.9, x1: 2.7, z0: -0.9, z1: 0.0, type: 'skylight' });
+  const spec = makeCeilingSpec(built);
+  const ph = decodeCeiling(spec, encodeCeiling(spec));
+  const same = ph.h === 3.3 && ph.skylights.length === 2 &&
+    ph.skylights.every((r) => built.ceiling.openings.some((o) => ['x0', 'x1', 'z0', 'z1'].every((k) => Math.abs(o[k] - r[k]) < 1e-6)));
+  ok(same, 'encode -> decode gives back the ceiling as built (height + 2 skylights)');
+  ok(Math.abs(makeCeilingSpec(lived).hMin - (2.4 + LIMITS.headGap)) < 1e-9, `the ceiling can't drop below a window head + ${LIMITS.headGap} m (hMin ${makeCeilingSpec(lived).hMin.toFixed(2)} m)`);
+}
+
+// ------------------------------------------------------------ ceiling search
+section('Ceiling search: every pad cell, honest limits, distinct options');
+{
+  const blank = createState();
+  const lived = createState();
+  lived.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  lived.walls.south.locked = true;
+  const withSky = cloneState(lived);
+  withSky.ceiling.openings.push({ x0: -0.6, x1: 0.6, z0: -0.6, z1: 0.6, type: 'skylight' });
+  const noSky = (st) => { const s = cloneState(st); s.ceiling.openings = []; return s; };
+  for (const [label, st] of [['blank room', blank], ['room with a window', lived], ['room with a skylight', withSky]]) {
+    console.log(`  ${label}: daylight ${daylight(st).avg.toFixed(2)} %, volume ${space(st).volume.toFixed(0)} m3, ceiling ${st.height.toFixed(2)} m`);
+    for (const cell of CELLS) {
+      const r = search({ state: st, target: 'ceiling', cell, seed: 3 });
+      const best = r.top[0];
+      const descs = r.top.map((t) => ceilingDescriptor(r.spec, t.ph));
+      let pairs = 0, distinct = 0;
+      for (let i = 0; i < r.top.length; i++) for (let j = i + 1; j < r.top.length; j++) {
+        pairs++;
+        if (r.top[i].idea !== r.top[j].idea || distance(descs[i], descs[j]) >= 0.15) distinct++;
+      }
+      const valid = r.top.every((t) => validRoom(t.state).length === 0 && t.state.ceiling.openings.length <= MAX_SKY);
+      // Skylights only add light: an option is never dimmer than the same room without them.
+      const floorDf = r.top.every((t) => t.df >= daylight(noSky(t.state)).avg - 1e-9);
+      // Dimmer never adds skylight; a pure light step never goes the wrong way.
+      // (Lowering a ceiling for "Cozier" may lift the reflected light a touch.)
+      const roof = (x) => x.ceiling.openings.reduce((a, k) => a + (k.x1 - k.x0) * (k.z1 - k.z0), 0);
+      const direction = (cell.light >= 0 || roof(best.state) <= roof(st) + 1e-9) &&
+        (cell.space !== 0 || (cell.light < 0 ? best.df <= r.base.df + 1e-6 : cell.light > 0 ? best.df >= r.base.df - 1e-6 : true));
+      const walls = r.top.every((t) => JSON.stringify(t.state.walls) === JSON.stringify(st.walls) && JSON.stringify(t.state.bounds) === JSON.stringify(st.bounds));
+      const line =
+        `${cellTitle(cell).padEnd(22)} DF ${r.base.df.toFixed(2)} -> ${best.df.toFixed(2)} (target ${r.targets.df.toFixed(2)})  ` +
+        `V ${r.base.volume.toFixed(0)} -> ${best.volume.toFixed(0)} (target ${r.targets.volume.toFixed(0)})  match ${(best.match * 100).toFixed(0)} %` +
+        `${r.reach.limited ? `  [flagged: ${r.reach.note}]` : ''}\n          ${r.top.map((t) => `${t.id} "${t.caption}"`).join('  |  ')}`;
+      ok((best.match >= 0.6 || r.reach.limited) && distinct === pairs && valid && floorDf && direction && walls, line);
+    }
+  }
+
+  // The amount scales the ceiling step like a wall step.
+  const amounts = [1, 5, 10].map((amount) => search({ state: lived, target: 'ceiling', cell: CELLS.find((c) => c.id === 'bright'), seed: 4, amount }).top[0].df);
+  ok(amounts[0] < amounts[1] && amounts[1] < amounts[2], `Brighter at amount 1 / 5 / 10: ${amounts.map((x) => x.toFixed(2)).join(' / ')} %`);
+  const heights = [1, 5, 10].map((amount) => search({ state: blank, target: 'ceiling', cell: CELLS.find((c) => c.id === 'roomy'), seed: 4, amount }).top[0].height);
+  ok(heights[0] < heights[1] && heights[1] < heights[2] && heights[2] <= LIMITS.hMax, `Roomier at amount 1 / 5 / 10: ceiling ${heights.map((x) => x.toFixed(2)).join(' / ')} m`);
+  const r1 = search({ state: withSky, target: 'ceiling', cell: CELLS[2], seed: 9 });
+  const r2 = search({ state: withSky, target: 'ceiling', cell: CELLS[2], seed: 9 });
+  ok(JSON.stringify(r1.top.map((t) => [t.caption, t.fitness])) === JSON.stringify(r2.top.map((t) => [t.caption, t.fitness])), 'same seed -> same ceiling top 3');
+
+  // Buildable rules hold for every option, and cost little accuracy.
+  const on = (x, q, o = 0) => Math.abs((x - o) / q - Math.round((x - o) / q)) < 1e-6;
+  let n = 0, bad = 0, mOn = 0, mOff = 0, runs = 0;
+  for (const st of [blank, lived, withSky]) {
+    for (const cell of CELLS) {
+      const r = search({ state: st, target: 'ceiling', cell, seed: 7 });
+      const free = search({ state: st, target: 'ceiling', cell, seed: 7, buildable: false });
+      mOn += r.top[0].match; mOff += free.top[0].match; runs++;
+      for (const o of r.top) {
+        n++;
+        const dh = o.state.height - st.height;
+        const good = (Math.abs(dh) < 1e-9 || (on(o.state.height, BUILD.ceilingGrid) && Math.abs(dh) >= BUILD.minCeilingChange - 1e-9)) &&
+          o.state.ceiling.openings.every((k) => SKY.sizes.some((w) => Math.abs(k.x1 - k.x0 - w) < 1e-6) && SKY.sizes.some((w) => Math.abs(k.z1 - k.z0 - w) < 1e-6) &&
+            on(k.x0, BUILD.module, st.bounds.x0) && on(k.z0, BUILD.module, st.bounds.z0));
+        if (!good) bad++;
+      }
+    }
+  }
+  ok(bad === 0, `every ceiling option is on the 15 cm grid with standard skylight sizes (${n - bad}/${n})`);
+  ok(mOn / runs > mOff / runs - 0.06, `snapping costs little accuracy: mean best match ${((mOn / runs) * 100).toFixed(1)} % buildable vs ${((mOff / runs) * 100).toFixed(1)} % free`);
+
+  const times = [];
+  for (let i = 0; i < 9; i++) times.push(search({ state: i % 2 ? withSky : lived, target: 'ceiling', cell: CELLS[i], seed: i + 1 }).ms);
+  times.sort((a, b) => a - b);
+  console.log(`        ceiling search time: median ${times[4].toFixed(1)} ms, max ${times[8].toFixed(1)} ms`);
+  ok(times[4] < 30, 'median ceiling search under 30 ms');
+}
+
+// ------------------------------------------------------------ walls + skylights
+section('Wall searches keep skylights fixed and respect them');
+{
+  const st = createState();
+  st.ceiling.openings.push({ x0: -1.2, x1: 0.6, z0: -2.4, z1: -1.2, type: 'skylight' }); // 0.6 m from the north wall
+  st.ceiling.openings.push({ x0: 1.8, x1: 3.0, z0: 0.6, z1: 1.8, type: 'skylight' }); // 0.6 m from the east wall
+  ok(Math.abs(makeSpec(st, 'north').dMin - -0.3) < 1e-9 && Math.abs(makeSpec(st, 'east').dMin - -0.3) < 1e-9,
+    `north / east walls can pull in only ${(-makeSpec(st, 'north').dMin).toFixed(2)} / ${(-makeSpec(st, 'east').dMin).toFixed(2)} m before a skylight (expect 0.30)`);
+  let n = 0, kept = 0, valid = 0;
+  for (const wallId of WALLS) for (const cell of CELLS) {
+    const r = search({ state: st, wallId, cell, seed: 5 });
+    for (const o of r.top) {
+      n++;
+      if (JSON.stringify(o.state.ceiling.openings) === JSON.stringify(st.ceiling.openings)) kept++;
+      if (validRoom(o.state).length === 0) valid++;
+    }
+  }
+  ok(kept === n && valid === n, `${n} wall options on 4 walls x 9 cells: skylights unchanged in ${kept}, valid rooms ${valid}`);
+  const lit = search({ state: st, wallId: 'west', cell: CELLS.find((c) => c.id === 'bright'), seed: 5 });
+  ok(lit.base.df > 1 && lit.base.df === daylight(st).avg, `a wall search counts the skylights' light (base ${lit.base.df.toFixed(2)} %)`);
+  const moved = cloneState(st);
+  moveWall(moved, 'north', -1.0);
+  ok(moved.ceiling.openings.length === 1 && validRoom(moved).length === 0, 'moveWall drops a skylight a wall would cut through (safety net)');
+
+  // Lock rules: a ceiling step owns the height from then on.
+  const after = cloneState(st);
+  after.ceilingLocked = true;
+  after.ceilingBy = 'ceiling';
+  ok(WALLS.every((w) => !makeSpec(after, w).heightFree) && makeCeilingSpec(after).heightFree,
+    'after a ceiling step no wall changes the height; the ceiling itself still can');
+  const wallSet = cloneState(st);
+  wallSet.ceilingLocked = true;
+  wallSet.ceilingBy = 'west';
+  ok(makeCeilingSpec(wallSet).heightFree, 'a ceiling step may change a height a wall step set');
+}
+
+// ------------------------------------------------------------ playback morph
+{
+  console.log('\nplayback morph (tween.js)');
+  const a = createState();
+  const r = search({ state: a, wallId: 'north', cell: CELLS.find((c) => c.light > 0 && c.space > 0), seed: 3 });
+  const b = r.top[0].state;
+  const f = morph(a, b);
+  ok(f(0) === a && f(1) === b, 'a morph starts and ends exactly on the two states');
+  let valid = true, monotone = true, prevZ = a.bounds.z0;
+  const dir = Math.sign(b.bounds.z0 - a.bounds.z0);
+  for (let i = 1; i < 20; i++) {
+    const m = f(ease(i / 20));
+    if (validRoom(m).length) valid = false;
+    if (dir && Math.sign(m.bounds.z0 - prevZ) === -dir) monotone = false;
+    prevZ = m.bounds.z0;
+    for (const id of WALLS) for (const o of m.walls[id].openings) if (!(o.a1 > o.a0 && o.v1 > o.v0)) valid = false;
+  }
+  ok(valid, 'every in-between room is valid (no empty or inverted openings)');
+  ok(monotone, 'the wall slides one way, eased (no back-and-forth)');
+  const two = cloneState(a);
+  two.walls.north.openings = [{ a0: -2, a1: -1, v0: 1, v1: 2, type: 'window' }];
+  const one = cloneState(a);
+  one.walls.north.openings = [{ a0: -1.8, a1: -0.6, v0: 0.9, v1: 2.1, type: 'window' }, { a0: 1, a1: 2, v0: 1, v1: 2, type: 'window' }];
+  const mid = morph(two, one)(0.5).walls.north.openings;
+  ok(mid.length === 2 && mid.some((o) => Math.abs(o.a0 - -1.9) < 1e-9) && mid.some((o) => Math.abs(o.a1 - o.a0 - 0.5) < 1e-9),
+    'openings are matched by position: the near one moves, the new one grows from its centre');
+}
+
+console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
+process.exit(failures ? 1 : 0);

@@ -1,0 +1,200 @@
+/* Type: one Helvetica-like family everywhere (Arimo is the free Helvetica /
+   Arial-metric clone, linked from index.html for machines without Helvetica).
+   Sentence case, two weights (400 / 500), three sizes. */
+
+:root {
+  /* No colour in the UI: pure white hairlines and white type, full strength.
+     They read as luminous through a faint halation (the same white, blurred
+     1-2 px, like a camera's bloom on a bright line), plus at most a very wide,
+     very faint unoffset dark diffusion so they separate from a bright room.
+     No offset or crisp drop shadows. The thermal dial is the one colour. */
+  --white: #ffffff;
+  --text: #ffffff;
+  --text-2: rgba(255, 255, 255, 0.86);
+  /* One line system (src/ui/lines.js, the source of truth): hair for
+     secondary lines, regular for outlines, emphasis for active states. The
+     module re-sets these snapped to whole device px (browsers floor border
+     widths to device px, so 1.25px rendered as 0.74px at 135 % scaling). */
+  --line-hair: 1px;
+  --line-regular: 1.5px;
+  --line-emphasis: 2px;
+  --bloom-text: 0 0 1.5px rgba(255, 255, 255, 0.35), 0 0 20px rgba(0, 0, 0, 0.16);
+  --whisper: rgba(14, 14, 18, 0.06); /* the only "fill": barely there */
+  --radius: 14px;
+  --r-sm: 10px;
+  --font: 'Helvetica Neue', Helvetica, Arimo, Arial, sans-serif;
+  --fs-s: 11px;
+  --fs-m: 12.5px;
+  --fs-l: 15px;
+  --w-regular: 400;
+  --w-medium: 500;
+  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+* { box-sizing: border-box; }
+html, body {
+  margin: 0;
+  height: 100%;
+  overflow: hidden;
+  background: #ecebe8;
+  color: var(--text);
+  font-family: var(--font);
+  font-size: var(--fs-m);
+  font-weight: var(--w-regular);
+  font-variant-numeric: tabular-nums;
+  -webkit-font-smoothing: antialiased;
+}
+
+#stage, #stage canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+#stage canvas { cursor: crosshair; touch-action: none; }
+#stage canvas.reticle-cursor { cursor: none; }
+#stage canvas.is-dragging { cursor: grabbing; }
+#labels { position: fixed; inset: 0; pointer-events: none; }
+
+/* Static overlays: free for the GPU (composited once, never re-rendered). */
+.vignette {
+  position: fixed; inset: 0; pointer-events: none;
+  background: radial-gradient(120% 95% at 50% 45%, transparent 55%, rgba(0, 0, 0, 0.16) 100%);
+}
+.edges i { position: fixed; pointer-events: none; opacity: 0; }
+.edge-l, .edge-r { top: 0; bottom: 0; width: 9vw; }
+.edge-t, .edge-b { left: 0; right: 0; height: 9vh; }
+.edge-l { left: 0; background: linear-gradient(90deg, rgba(255, 255, 255, 0.3), transparent); box-shadow: inset var(--line-hair) 0 0 #fff; }
+.edge-r { right: 0; background: linear-gradient(270deg, rgba(255, 255, 255, 0.3), transparent); box-shadow: inset calc(-1 * var(--line-hair)) 0 0 #fff; }
+.edge-t { top: 0; background: linear-gradient(180deg, rgba(255, 255, 255, 0.26), transparent); box-shadow: inset 0 var(--line-hair) 0 #fff; }
+.edge-b { bottom: 0; background: linear-gradient(0deg, rgba(255, 255, 255, 0.26), transparent); box-shadow: inset 0 calc(-1 * var(--line-hair)) 0 #fff; }
+
+.mono { font-size: var(--fs-s); font-variant-numeric: tabular-nums; }
+.dim { color: var(--text-2); }
+.eyebrow { font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text); }
+
+/* Every white outline: --lw is its stroke (one of the three line weights);
+   the bloom (a sigma of 0.7 strokes) and the very wide, very faint dark
+   diffusion (4 strokes) scale with it, so a heavier state glows a touch more
+   and a hairline never gets fattened by a fixed-size halo. */
+.glass, .enter, .dim-label, .meter, .cam-wrap, .cam-empty code, .chip-dot {
+  --lw: var(--line-regular);
+  --bloom-line: 0 0 calc(var(--lw) * 1.4) rgba(255, 255, 255, 0.35),
+    inset 0 0 calc(var(--lw) * 1.4) rgba(255, 255, 255, 0.3),
+    0 0 calc(var(--lw) * 8) rgba(0, 0, 0, 0.1);
+}
+
+/* An outlined panel, like an AR card: no fill, a pure white hairline, rounded.
+   No backdrop-filter (re-blurring a live WebGL canvas every frame is costly). */
+.glass {
+  background: var(--whisper);
+  border: var(--lw) solid var(--white);
+  border-radius: var(--radius);
+  box-shadow: var(--bloom-line);
+  text-shadow: var(--bloom-text);
+}
+
+/* --------------------------------------------------------------- HUD */
+.hud { position: fixed; inset: 0; pointer-events: none; }
+.hud > * { pointer-events: none; }
+/* Only genuinely interactive panels capture the mouse. Passive ones (title,
+   status, camera monitor) let it through to the room, so screen edges
+   and corners still work for edge-pan and drag-look. */
+.hud > .card.is-visible { pointer-events: auto; }
+
+
+.status { position: absolute; top: 20px; right: 20px; display: flex; gap: 8px; }
+.chip {
+  display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 14px; border-radius: 999px;
+  font-size: var(--fs-m); font-weight: var(--w-medium); color: var(--text);
+  background: rgba(14, 14, 18, 0.16); /* small chips sit over anything: a touch more */
+}
+.mono-chip { min-width: 112px; justify-content: center; }
+.mode-chip[data-mode='sketch'] { --lw: var(--line-emphasis); }
+.chip-dot { --lw: var(--line-hair); width: 7px; height: 7px; border-radius: 50%; border: var(--lw) solid #fff; flex: none; }
+[data-state='live'] > .chip-dot, [data-state='hand'] > .chip-dot { background: #fff; animation: breathe 2.4s ease-in-out infinite; }
+[data-state='starting'] > .chip-dot { animation: blink 1s steps(2) infinite; }
+@keyframes breathe { 50% { opacity: 0.45; } }
+@keyframes blink { 50% { opacity: 0.3; } }
+
+/* computer vision panel */
+.vision {
+  position: absolute; left: 20px; bottom: 20px; width: 280px; padding: 12px;
+  transition: opacity 0.4s var(--ease), transform 0.4s var(--ease);
+}
+.vision-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 10px; }
+.cam-wrap {
+  position: relative; border-radius: var(--r-sm); overflow: hidden; aspect-ratio: 4 / 3;
+  --lw: var(--line-hair);
+  border: var(--lw) solid rgba(255, 255, 255, 0.7); background: rgba(10, 10, 12, 0.18);
+}
+#cam { width: 100%; height: 100%; display: block; }
+.cam-empty {
+  position: absolute; inset: 0; display: grid; place-content: center; gap: 10px; text-align: center; padding: 16px;
+}
+.cam-empty[hidden] { display: none; }
+.cam-empty-title { font-size: var(--fs-m); color: var(--text); }
+.cam-empty code {
+  font-family: var(--font); font-size: var(--fs-s); color: var(--text);
+  --lw: var(--line-hair);
+  border: var(--lw) solid #fff; padding: 4px 10px; border-radius: 999px;
+}
+.gesture-row { display: flex; justify-content: space-between; align-items: flex-end; padding: 12px 4px 2px; }
+.gesture-name { font-size: var(--fs-l); font-weight: var(--w-medium); }
+.gesture-hint { font-size: var(--fs-s); color: var(--text-2); margin-top: 3px; }
+.pinch { display: grid; gap: 6px; justify-items: end; }
+.meter { --lw: var(--line-hair); width: 92px; height: 5px; border-radius: 999px; border: var(--lw) solid #fff; overflow: hidden; box-shadow: 0 0 calc(var(--lw) * 1.4) rgba(255, 255, 255, 0.35); }
+.meter i { display: block; height: 100%; background: #fff; transform-origin: left; transform: scaleX(0); transition: transform 0.08s linear; }
+
+.toast {
+  position: absolute; left: 50%; top: 20px; transform: translate(-50%, -12px);
+  padding: 8px 16px; border-radius: 999px; font-size: var(--fs-m); font-weight: var(--w-medium);
+  background: rgba(14, 14, 18, 0.16);
+  opacity: 0 !important; pointer-events: none; white-space: nowrap;
+  transition: opacity 0.3s var(--ease), transform 0.3s var(--ease);
+}
+.toast.is-visible { opacity: 1 !important; transform: translate(-50%, 0); }
+
+/* -------------------------------------------------- in-world labels */
+.reticle-label {
+  font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text);
+  text-shadow: var(--bloom-text);
+  white-space: nowrap; transition: opacity 0.25s;
+}
+.dim-label {
+  font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text);
+  padding: 1px 8px; border-radius: 999px; white-space: nowrap;
+  border: var(--lw) solid #fff; background: var(--whisper);
+  text-shadow: var(--bloom-text); box-shadow: var(--bloom-line);
+}
+/* live size of the opening being drawn: the active one */
+.dim-label.is-size { --lw: var(--line-emphasis); font-size: var(--fs-m); padding: 3px 10px; }
+
+/* ------------------------------------------------------------- intro */
+/* The live room and HUD start blurred (and slightly zoomed) behind a single
+   "Enter". On enter they ease into focus; the filter is then removed
+   entirely, so it costs nothing during use. */
+#stage, #labels, .hud {
+  transition: filter 1.4s var(--ease), transform 1.4s var(--ease);
+}
+.is-intro #stage, .is-intro #labels { filter: blur(22px) saturate(1.08); transform: scale(1.06); }
+.is-intro .hud { filter: blur(14px); }
+.is-entering #stage, .is-entering #labels, .is-entering .hud { filter: blur(0px); transform: scale(1); }
+
+#intro {
+  position: fixed; inset: 0; display: grid; place-items: center; cursor: pointer;
+  background: radial-gradient(42% 34% at 50% 50%, rgba(0, 0, 0, 0.16), rgba(0, 0, 0, 0) 70%);
+  transition: opacity 0.9s var(--ease);
+}
+#intro.is-leaving { opacity: 0; pointer-events: none; }
+
+.enter {
+  position: relative; cursor: pointer; padding: 11px 34px;
+  background: var(--whisper); border: var(--lw) solid #fff; border-radius: var(--radius);
+  box-shadow: var(--bloom-line); text-shadow: var(--bloom-text);
+  font: var(--w-medium) var(--fs-l) / 1 var(--font); color: var(--text);
+  visibility: hidden;
+  transition: opacity 0.6s var(--ease), filter 0.9s var(--ease), transform 0.9s var(--ease), border-width 0.3s var(--ease);
+}
+/* revealed once web fonts are ready (inline script in index.html) */
+.is-ready .enter { visibility: visible; animation: enter-in 1.4s var(--ease) both; }
+@keyframes enter-in { from { opacity: 0; transform: scale(0.97); filter: blur(4px); } }
+#intro:hover .enter, .enter:focus-visible { --lw: var(--line-emphasis); }
+.enter:focus-visible { outline: none; }
+#intro.is-leaving .enter { opacity: 0; transform: scale(1.03); filter: blur(4px); }

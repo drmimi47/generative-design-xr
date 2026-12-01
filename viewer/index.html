@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Architecture as Interaction</title>
+    <!-- Critical styles: correct colours from the very first paint. -->
+    <style>
+      html, body { margin: 0; height: 100%; overflow: hidden; }
+      html, body { background: #ecebe8; }
+    </style>
+    <!-- One Helvetica-like family: Helvetica where installed, else Arimo
+         (the free Helvetica / Arial-metric clone), else Arial. -->
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Arimo:wght@400;500&display=swap" />
+    <link rel="stylesheet" href="/src/style.css" />
+    <script>
+      // Reveal the "Enter" text once fonts are loaded (or after 1.2 s at most).
+      (function () {
+        var done = function () { document.documentElement.classList.add('is-ready'); };
+        if (document.fonts && document.fonts.ready) document.fonts.ready.then(done);
+        setTimeout(done, 1200);
+      })();
+    </script>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='5' y='5' width='22' height='22' fill='none' stroke='%231c1c1e' stroke-width='3'/%3E%3Ccircle cx='16' cy='16' r='3.5' fill='%231c1c1e'/%3E%3C/svg%3E" />
+  </head>
+  <body class="is-intro">
+    <div id="stage"></div>
+    <div id="labels"></div>
+    <div class="vignette" aria-hidden="true"></div>
+    <div class="edges" aria-hidden="true"><i class="edge-l"></i><i class="edge-r"></i><i class="edge-t"></i><i class="edge-b"></i></div>
+
+    <div class="hud">
+      <!-- top right: mode + render rate -->
+      <div class="status">
+        <div class="chip glass mode-chip" id="mode" title="K toggles Feel / Sketch">Feel</div>
+        <div class="chip glass mono-chip" id="perf" title="Render rate · resolution scale">— fps</div>
+      </div>
+
+      <!-- bottom left: computer-vision monitor -->
+      <aside class="vision glass">
+        <div class="vision-head">
+          <span class="eyebrow">Computer vision</span>
+          <span class="mono dim" id="vision-fps"></span>
+        </div>
+        <div class="cam-wrap">
+          <canvas id="cam" width="320" height="240"></canvas>
+          <div class="cam-empty" id="cam-empty">
+            <div class="cam-empty-title" id="cam-empty-title">Vision server not running</div>
+            <code>python vision/hand_server.py</code>
+          </div>
+        </div>
+        <div class="gesture-row">
+          <div>
+            <div class="gesture-name" id="gesture-name">—</div>
+            <div class="gesture-hint" id="gesture-hint">Mouse mode</div>
+          </div>
+          <div class="pinch">
+            <span class="eyebrow">Pinch</span>
+            <div class="meter" id="pinch-meter"><i></i></div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="toast glass" id="toast"></div>
+    </div>
+
+    <!-- intro: the live room, blurred, with a single call to action -->
+    <section id="intro" aria-label="Enter the room">
+      <button id="enter" class="enter">Enter</button>
+    </section>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
