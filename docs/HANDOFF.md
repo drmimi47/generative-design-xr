@@ -1,15 +1,14 @@
 # Architecture as Interaction: handoff and presentation brief
 
-This document has two jobs:
-
-1. Get a teammate who has never seen the project up to speed (Parts 1–4).
-2. Give that teammate's Claude everything it needs to build the final presentation deck (Part 5). It doesn't contain the deck itself, only the facts, the story, the visuals to capture and the style.
+This document gets a teammate who has never seen the project up to speed (Parts 1–4) and gives the facts, story, visuals to capture and style for the final presentation deck (Part 5).
 
 ---
 
 ## Part 1 · The project in one paragraph
 
 *Architecture as Interaction* is a design tool where you shape a room by saying how it should **feel**, not by drawing it. You stand inside an untextured, sunlit 3D room in the browser. On a radial dial you pick a direction (**Brighter, Dimmer, Roomier, Cozier**, or a mix). How far from the centre you point sets how strong the change is. A genetic algorithm then searches about 1,400–1,900 variants of the wall you face (or of the ceiling): how far the wall moves, the ceiling height, and up to three windows or skylights, all snapped to buildable sizes. Each variant is scored on two standard, explainable measures: average **daylight factor** and room **volume**. You watch the room morph through the improving designs, then choose from three genuinely different options. Approved parts turn from ghosted to solid and constrain every later search, so the room materialises out of intentions. You can walk through doorways into new rooms to grow a whole plan. Each approved design is rebuilt live in **Rhino + Grasshopper** as real architecture: thick walls, cut openings, framed windows and doorways, exported to 3DM. You point with a mouse or with your hand, tracked by a webcam.
+
+> **To update once Joosung pushes his work.** This document describes the project as it stood on 1 December 2026, before Joosung's shading systems for the wall openings were merged. Once he pushes to GitHub, confirm what he actually built and anything else he changed or improved, then refresh the overview, the Grasshopper section and the deck brief (slides 12, 13 and 15) to match.
 
 ---
 
@@ -108,7 +107,7 @@ All coordinates are metres. Rhino is Z-up; the viewer converts from its Y-up fra
 | **DOORWAY** | `rects` (Rectangle3d)<br>`wall` (float)<br>`lining` (float) | `linings`, `thresholds` (Breps)<br>`info` (with clearance warnings) |
 | **EXPORT 3DM** | `walls`, `floor`, `frames`, `glass`, `sills`, `linings`, `thresholds` (Breps)<br>`export` (bool button)<br>`path` (str, optional) | Layered 3DM file<br>`info` |
 
-**Where shading plugs in:** the shading systems for the openings are being added by a teammate. They hook into `window_rects` / `door_rects`: each rectangle's plane gives the opening's position, orientation and size, and its Z axis points into the room. Treat that part of the deck as **in progress** unless the teammate confirms it's merged.
+**Where shading plugs in:** Joosung is adding shading systems for the wall openings. They hook into `window_rects` / `door_rects`: each rectangle's plane gives the opening's position, orientation and size, and its Z axis points into the room. Once he pushes, describe here what he actually built and how it connects.
 
 **About the brief's "Rhino/Grasshopper/Python" requirement:**
 - The search runs in the browser so it can be interactive and immediate: one search takes milliseconds.
@@ -119,8 +118,6 @@ All coordinates are metres. Rhino is Z-up; the viewer converts from its Y-up fra
 ---
 
 ## Part 5 · Brief for building the presentation deck
-
-> **Paste this part (or the whole file) into Claude and ask it to build the deck.** A suggested prompt is at the end.
 
 ### Course context
 - Generative design course. The brief is to use Rhino, Grasshopper and Python to create a design tool that solves a physical, geometric design problem or automates a design process, at any scale.
@@ -162,7 +159,7 @@ All coordinates are metres. Rhino is Z-up; the viewer converts from its Y-up fra
     - The Grasshopper definition: OPENINGS → ROOM / WINDOW / DOORWAY → EXPORT 3DM.
     - Include the input/output table from Part 4.
     - Show the Rhino model with thick walls, frames and glass.
-13. **Workflow integration.** How a Grasshopper user would use it: run the viewer, explore by feel, approve, then take the live geometry into their own definition through the `window_rects` / `door_rects` outputs. The shading systems hook in at this point (in progress).
+13. **Workflow integration.** How a Grasshopper user would use it: run the viewer, explore by feel, approve, then take the live geometry into their own definition through the `window_rects` / `door_rects` outputs. Joosung's shading systems hook in at this point (confirm once he pushes).
 14. **Hand tracking.** A webcam pinch replaces the mouse; it is a step toward XR and headsets.
 15. **Next steps.**
     - shading devices as extra genes (teammate's contribution);
@@ -209,7 +206,4 @@ Most can be captured from the live site; the Rhino views need the full setup. Ca
   - Python, OpenCV and MediaPipe (hand tracking server);
   - Rhino 8 and Grasshopper with Python 3 components.
 - Don't name any team members; the team will add names.
-- Don't claim the shading systems are finished unless confirmed.
-
-### Suggested prompt for Claude
-> Using the brief in `docs/HANDOFF.md` (Part 5 especially), create a 16:9 presentation deck of about 12–15 slides for our generative design course final review. Follow the story outline and the visual style exactly. Keep the text short: one idea per slide, numbers in tables, and the Grasshopper input/output table on its own slide. Leave clearly marked placeholders where the screenshots listed under "Visuals to capture" should go, and add a title-slide placeholder for team names. Write short speaker notes for each slide.
+- Describe Joosung's shading only from what he has pushed.
