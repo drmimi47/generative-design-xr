@@ -247,3 +247,26 @@ html, body {
 .g-prev { border: var(--line-hair) solid rgba(255, 255, 255, 0.7); background: transparent; }
 #gen-live[aria-pressed='true']::after { content: ' · on'; }
 .gen-system { font-size: var(--fs-s); padding: 0 2px; min-height: 1em; }
+
+/* Top right, under the render rate: what each surface is made of (materialsPanel.js). */
+.mat-card {
+  position: absolute; top: 64px; right: 20px; width: 252px;
+  padding: 12px; display: grid; gap: 10px;
+  max-height: calc(100vh - 84px); overflow-y: auto; /* small screens: scroll, don't run off */
+}
+.mat-card[hidden] { display: none; }
+.mat-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
+.mat-grid .pill-s { text-align: center; padding: 4px 4px; }
+.mat-detail { display: grid; gap: 3px; padding: 0 2px; }
+.mat-name { font-size: var(--fs-s); font-weight: var(--w-medium); text-shadow: var(--bloom-text); }
+.mat-rho { font-size: var(--fs-s); }
+.mat-links { display: flex; gap: 10px; flex: none; }
+.mat-links .link:disabled { opacity: 0.45; cursor: default; }
+.mat-card .g-dot { transition: left 0.35s var(--ease); }
+/* Climate: four segments; each material button shows its fit as 1-3 dots. */
+.mat-climate { grid-template-columns: repeat(4, 1fr); }
+.mat-climate button { padding: 5px 2px; }
+.mat-climate button + button { border-left: var(--line-hair) solid #fff; }
+.mat-grid .pill-s { display: grid; gap: 1px; }
+.mat-fit { font-size: 7px; letter-spacing: 2px; line-height: 1; opacity: 0.9; }
+.mat-room { padding: 0 2px; }

@@ -85,6 +85,32 @@
         </div>
       </aside>
 
+      <!-- top right: what each surface is made of (src/materialsPanel.js); key M shows / hides it -->
+      <aside class="card glass is-visible mat-card" id="mat-card" aria-label="Materials">
+        <div class="style-head">
+          <span class="eyebrow">Materials</span>
+          <span class="dim" id="mat-target"></span>
+        </div>
+        <div class="seg mat-climate" id="mat-climate" role="group" aria-label="Climate"></div>
+        <div class="mat-grid" id="mat-grid"></div>
+        <div class="mat-detail">
+          <div class="mat-name" id="mat-name"></div>
+          <div class="dim mat-rho" id="mat-rho"></div>
+          <div class="dim mat-rho" id="mat-fit"></div>
+        </div>
+        <div class="genes" id="mat-qualities" hidden></div>
+        <div class="mat-room">
+          <span class="dim style-hint" id="mat-room-fit"></span>
+        </div>
+        <div class="style-foot">
+          <span class="dim style-hint" id="mat-day"></span>
+          <span class="mat-links">
+            <button class="link" id="mat-all" title="Put this surface's material on all four walls">All walls</button>
+            <button class="link" id="mat-clear" title="Take every material off">Clear</button>
+          </span>
+        </div>
+      </aside>
+
       <div class="toast glass" id="toast"></div>
     </div>
 

@@ -1,5 +1,9 @@
 import { ROOM, toRhino, round } from './config.js';
-import { WALLS, createState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
+import { WALLS, createState, cloneState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
+import { daylight, reflectances } from './generate/metrics.js';
+import {
+  MATERIALS, SURFACES, withMaterial, CLIMATES, CLIMATE_DEFAULT, climateFit, roomFit, THICKNESS, srgb,
+} from './generate/materials.js';
 
 /**
  * The single source of truth for what has been built: the design state, an
@@ -18,6 +22,9 @@ export class Design {
     this.prepare = null;
     // (state) => may the room go back to this state? (world.js: not into a neighbour)
     this.canRestore = null;
+    // The site's climate (generate/materials.js CLIMATES): one for the whole
+    // world, a setting rather than a step (it survives walking between rooms).
+    this.climate = CLIMATE_DEFAULT;
   }
 
   commit(next, entry = null) {
@@ -43,6 +50,38 @@ export class Design {
     if (last.entry) this.history.pop();
     this.onChange?.(this.state, 'undo');
     return last.entry || { kind: 'edit' };
+  }
+
+  /**
+   * Put material `mat` (generate/materials.js; null = none) on surfaces `ids`.
+   * A step like any other: undoable, and in the history sent to Grasshopper.
+   * Returns its history entry, or null when nothing would change.
+   */
+  setMaterial(ids, mat, title) {
+    const from = Object.fromEntries(ids.map((id) => [id, this.state.materials?.[id] ?? null]));
+    if (ids.every((id) => from[id] === (mat ?? null))) return null;
+    const next = cloneState(this.state);
+    next.materials = withMaterial(this.state.materials, ids, mat);
+    if (!Object.keys(next.materials).length) delete next.materials;
+    const entry = {
+      at: new Date().toISOString(),
+      kind: 'material', // by hand, like an edge edit (no `target` / `wall`: those count the feel steps)
+      surfaces: [...ids],
+      from,
+      to: mat ?? null,
+      title,
+    };
+    this.commit(next, entry);
+    return entry;
+  }
+
+  /** The room's average daylight factor (%), cached per state (the materials card reads it every frame). */
+  metrics() {
+    if (this.dayFor !== this.state) {
+      this.dayFor = this.state;
+      this.day = daylight(this.state).avg;
+    }
+    return this.day;
   }
 
   /**
@@ -119,7 +158,26 @@ export class Design {
       frame: 'rhino-z-up',
       openings,
       skylights,
+      // Added for materials (readers that don't know them ignore them):
+      // each surface's material for Grasshopper to build (null = none: the
+      // definition's own wall thickness and layer), and the site's climate.
+      materials: this.#materialsForRhino(),
+      climate: { id: this.climate, name: CLIMATES[this.climate].name },
     };
+  }
+
+  /** Per surface: { id, name, reflectance, thickness (m), color (sRGB 0..255), fit } or null. */
+  #materialsForRhino() {
+    return Object.fromEntries(SURFACES.map((id) => {
+      const m = this.state.materials?.[id];
+      const mat = m && MATERIALS[m];
+      if (!mat) return [id, null];
+      const f = climateFit(m, this.climate);
+      return [id, {
+        id: m, name: mat.name, reflectance: mat.rho, thickness: THICKNESS[m], color: srgb(mat),
+        fit: { score: round(f.score), band: f.band },
+      }];
+    }));
   }
 
   /** Full state + generative history, for documentation and later merges. */
@@ -141,6 +199,29 @@ export class Design {
         })),
       },
       state: withoutEnv(this.state),
+      // What each surface is made of (null = none, the neutral surface), with
+      // its reflectance, and the room reflectances the daylight score used.
+      materials: {
+        surfaces: Object.fromEntries(SURFACES.map((id) => {
+          const m = this.state.materials?.[id] ?? null;
+          return [id, m && MATERIALS[m] ? { id: m, name: MATERIALS[m].name, reflectance: MATERIALS[m].rho } : null];
+        })),
+        reflectance: Object.fromEntries(Object.entries(reflectances(this.state)).map(([k, v]) => [k, round(v)])),
+      },
+      // The site's climate, and how well each surface's material suits it (0..1).
+      climate: (() => {
+        const c = this.climate, room = roomFit(this.state, c);
+        return {
+          id: c,
+          name: CLIMATES[c].name,
+          roomFit: room ? { score: round(room.score), band: room.band } : null,
+          surfaces: Object.fromEntries(SURFACES.map((id) => {
+            const m = this.state.materials?.[id];
+            const f = m ? climateFit(m, c) : null;
+            return [id, f ? { score: round(f.score), band: f.band, good: f.good, poor: f.poor } : null];
+          })),
+        };
+      })(),
       history: this.history,
       // The parametric systems in the openings (src/openings), if on: visual only.
       openingSystems: this.openingSystems?.() ?? null,

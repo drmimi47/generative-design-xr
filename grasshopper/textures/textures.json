@@ -1,0 +1,182 @@
+{
+  "drywall": {
+    "name": "Drywall",
+    "file": "drywall.png",
+    "size": [
+      1.2,
+      1.2
+    ],
+    "color": [
+      244,
+      242,
+      238
+    ],
+    "shine": 0.05,
+    "reflect": 0
+  },
+  "concrete": {
+    "name": "Concrete",
+    "file": "concrete.png",
+    "size": [
+      2.4,
+      2.4
+    ],
+    "color": [
+      169,
+      171,
+      168
+    ],
+    "shine": 0.05,
+    "reflect": 0
+  },
+  "brick": {
+    "name": "Brick",
+    "file": "brick.png",
+    "size": [
+      1.8,
+      1.8
+    ],
+    "color": [
+      176,
+      78,
+      50
+    ],
+    "shine": 0,
+    "reflect": 0
+  },
+  "cmu": {
+    "name": "CMU",
+    "file": "cmu.png",
+    "size": [
+      1.2,
+      1.2
+    ],
+    "color": [
+      143,
+      141,
+      134
+    ],
+    "shine": 0,
+    "reflect": 0
+  },
+  "stone": {
+    "name": "Stone",
+    "file": "stone.png",
+    "size": [
+      1.8,
+      1.8
+    ],
+    "color": [
+      220,
+      201,
+      162
+    ],
+    "shine": 0.1,
+    "reflect": 0
+  },
+  "timber": {
+    "name": "Timber",
+    "file": "timber.png",
+    "size": [
+      2.4,
+      2.4
+    ],
+    "color": [
+      168,
+      104,
+      58
+    ],
+    "shine": 0.25,
+    "reflect": 0.02
+  },
+  "clt": {
+    "name": "CLT",
+    "file": "clt.png",
+    "size": [
+      2.4,
+      2.4
+    ],
+    "color": [
+      232,
+      199,
+      142
+    ],
+    "shine": 0.2,
+    "reflect": 0.02
+  },
+  "steel": {
+    "name": "Steel",
+    "file": "steel.png",
+    "size": [
+      2,
+      2
+    ],
+    "color": [
+      124,
+      138,
+      151
+    ],
+    "shine": 0.7,
+    "reflect": 0.3
+  },
+  "bamboo": {
+    "name": "Bamboo",
+    "file": "bamboo.png",
+    "size": [
+      0.8,
+      0.8
+    ],
+    "color": [
+      205,
+      178,
+      94
+    ],
+    "shine": 0.3,
+    "reflect": 0.03
+  },
+  "mycelium": {
+    "name": "Mycelium",
+    "file": "mycelium.png",
+    "size": [
+      1,
+      1
+    ],
+    "color": [
+      239,
+      229,
+      203
+    ],
+    "shine": 0,
+    "reflect": 0
+  },
+  "earth": {
+    "name": "Rammed earth",
+    "file": "earth.png",
+    "size": [
+      2.4,
+      2.4
+    ],
+    "color": [
+      192,
+      122,
+      78
+    ],
+    "shine": 0,
+    "reflect": 0
+  },
+  "hempcrete": {
+    "name": "Hempcrete",
+    "file": "hempcrete.png",
+    "size": [
+      1.2,
+      1.2
+    ],
+    "color": [
+      205,
+      202,
+      169
+    ],
+    "shine": 0,
+    "reflect": 0
+  }
+}

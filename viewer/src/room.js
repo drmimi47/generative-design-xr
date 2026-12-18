@@ -3,6 +3,7 @@ import { INK } from './config.js';
 import { WALLS, wallFrame, openingUV } from './generate/model.js';
 import { openingsIn, withSpans } from './generate/world.js';
 import { daylight, space } from './generate/metrics.js';
+import { materialOf, tint } from './generate/materials.js';
 import { createSurfaceMaterial, daylightUniforms } from './surfaceMaterial.js';
 import { apertures, setApertures, faceToWorld, FACE_IDS, MAX_OPEN, WALL_T, ROOF_T } from './sunlight.js';
 import { LightShafts } from './lightShafts.js';
@@ -402,6 +403,7 @@ export class RoomView {
     }
     ceil.locked = state.ceilingLocked;
     ceil.ghostTarget = state.ceilingLocked ? 0 : 1;
+    this.#applyMaterials(state);
     if (this.lite) {
       this.daylight.uIRC.value = daylight(state).irc;
       this.light.update(state, aps, true);
@@ -417,6 +419,42 @@ export class RoomView {
       const hidden = !this.diff.group.visible;
       this.diff.update(state);
       if (hidden) { this.diff.group.visible = true; this.diff.alpha = 0; }
+    }
+  }
+
+  /**
+   * Each surface's material (generate/materials.js): its clay-toned colour and
+   * its joint lines; the wall's reveals take the colour, without lines. A
+   * surface with none keeps the neutral albedo. Only touches the uniforms
+   * when a surface's material changed (update runs every playback frame).
+   */
+  #applyMaterials(state) {
+    for (const id of IDS) {
+      const it = this.items[id];
+      const key = state.materials?.[id] ?? '';
+      if (it.material === key) continue;
+      it.material = key;
+      const m = materialOf(state, id);
+      const l = it.mat.userData.local;
+      if (m) {
+        l.uColor.value.setRGB(...tint(m));
+        const [type, a, b, w, amt] = m.pattern;
+        l.uPatType.value = type;
+        l.uPat.value.set(a, b, w, amt);
+        const [tex, amount, unit] = m.tex ?? [0, 0, 0];
+        l.uTexType.value = tex;
+        l.uTex.value.set(amount, unit, m.joint === 'light' ? 1 : 0);
+      } else {
+        l.uColor.value.setStyle(ALBEDO[it.kind], THREE.LinearSRGBColorSpace);
+        l.uPatType.value = 0;
+        l.uTexType.value = 0;
+        l.uTex.value.set(0, 0, 0);
+      }
+      if (it.revealMat) {
+        const r = it.revealMat.userData.local.uColor.value;
+        if (m) r.copy(l.uColor.value);
+        else r.setStyle(ALBEDO.reveal, THREE.LinearSRGBColorSpace);
+      }
     }
   }
 

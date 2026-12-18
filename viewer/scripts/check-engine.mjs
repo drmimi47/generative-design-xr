@@ -1190,5 +1190,105 @@ section('Three random rooms (the "3 rooms" button)');
   ok(w.rooms.length === 3 && w.rooms.every((r) => w.isKept(r)) && d.state === w.rooms[0].state, 'loaded into the world: three kept rooms, standing in the first');
 }
 
+// ------------------------------------------------------------ materials
+section('Materials: reflectance changes the daylight score; old rooms score as before');
+{
+  const { MATERIALS, MATERIAL_IDS, SURFACES, tint, withMaterial } = await import('../src/generate/materials.js');
+  const { reflectances } = await import('../src/generate/metrics.js');
+  const lit = () => {
+    const s = createState();
+    s.walls.north.openings.push(openingFromUV(wallFrame(s, 'north'), 2, 0.9, 4.4, 2.4));
+    return s;
+  };
+  const all = (mat) => { const s = lit(); s.materials = withMaterial(null, SURFACES, mat); return s; };
+  const plain = lit();
+  const R0 = reflectances(plain);
+  ok(R0.avg === 0.5 && R0.fw === 0.3 && R0.cw === 0.7, 'a room with no materials uses exactly the original reflectances (0.5 / 0.3 / 0.7)');
+  const empty = lit(); empty.materials = {};
+  ok(Math.abs(daylight(empty).avg - daylight(plain).avg) < 1e-9, 'an empty materials map scores exactly like no materials');
+  const df = Object.fromEntries(MATERIAL_IDS.map((id) => [id, daylight(all(id)).avg]));
+  const base = daylight(plain).avg;
+  ok(df.drywall > base && df.brick < base, `white drywall is brighter than the neutral room, brick darker (${df.drywall.toFixed(2)} / ${base.toFixed(2)} / ${df.brick.toFixed(2)} % DF)`);
+  ok(df.drywall > df.mycelium && df.mycelium > df.clt && df.clt > df.brick, 'same windows: drywall > mycelium > CLT > brick');
+  const sorted = [...MATERIAL_IDS].sort((a, b) => MATERIALS[a].rho - MATERIALS[b].rho);
+  ok(sorted.every((id, i) => i === 0 || df[id] >= df[sorted[i - 1]] - 1e-9), 'daylight rises with reflectance, material by material');
+  const brickWall = lit(); brickWall.materials = { south: 'brick' };
+  ok(daylight(brickWall).avg < base && daylight(brickWall).avg > df.brick, 'one brick wall darkens the room, but less than an all-brick room');
+  // The sky component is untouched: only the reflected part changes.
+  const d0 = daylight(plain), d1 = daylight(all('brick'));
+  ok(Math.abs((d0.max - d0.irc) - (d1.max - d1.irc)) < 1e-9, 'materials change only the reflected component, not the sky seen through the windows');
+  // Copies.
+  const c = cloneState(all('timber'));
+  ok(c.materials.north === 'timber', 'cloneState keeps the materials');
+  c.materials.north = 'steel';
+  const src = all('timber');
+  ok(cloneState(src).materials !== src.materials, 'cloneState copies the materials map (no shared edits)');
+  // The search keeps them (its options are built from cloned states).
+  const rs = search({ state: all('brick'), wallId: 'north', cell: CELLS[5], seed: 3 });
+  ok(rs.top.length > 0 && rs.top.every((t) => t.state.materials?.east === 'brick'), 'every search option keeps the room\'s materials');
+  // Tints: in range, and lighter materials are drawn lighter.
+  const L = (id) => { const [r, g, b] = tint(MATERIALS[id]); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  ok(MATERIAL_IDS.every((id) => tint(MATERIALS[id]).every((v) => v >= 0 && v <= 1)), 'every tint is a valid colour');
+  ok(L('drywall') > L('clt') && L('clt') > L('concrete') && L('concrete') > L('brick'), 'drawn lighter in the order they reflect: drywall > CLT > concrete > brick');
+  // A step like any other: undo, history, exchange.
+  const d = new Design();
+  const e1 = d.setMaterial(['north'], 'brick', 'North wall · Brick');
+  ok(e1?.kind === 'material' && d.state.materials.north === 'brick' && d.history.length === 1, 'setting a material is a step in the history');
+  ok(d.setMaterial(['north'], 'brick', 'again') === null, 'setting the same material again changes nothing');
+  d.setMaterial(['north', 'east', 'south', 'west'], 'clt', 'All walls · CLT');
+  const msg = d.designMessage();
+  ok(msg.materials.surfaces.east.id === 'clt' && msg.materials.surfaces.floor === null && msg.state.materials.west === 'clt', 'design.json carries each surface\'s material');
+  d.undo();
+  ok(d.state.materials.north === 'brick' && !d.state.materials.east, 'undo puts the previous materials back');
+  d.setMaterial(['north'], null, 'North wall · none');
+  ok(!d.state.materials, 'taking the last material off leaves a plain room');
+}
+
+// ------------------------------------------------------------ climate
+section('Climate: each material scored on how well it suits the site');
+{
+  const { MATERIAL_IDS, CLIMATE_IDS, PROPS, climateFit, roomFit, withMaterial, SURFACES } = await import('../src/generate/materials.js');
+  ok(MATERIAL_IDS.every((id) => PROPS[id]), 'every material has thermal properties');
+  ok(CLIMATE_IDS.every((c) => MATERIAL_IDS.every((id) => { const f = climateFit(id, c); return f.score >= 0 && f.score <= 1 && f.good; })), 'every fit is a score 0..1 with a reason');
+  const rank = (c) => [...MATERIAL_IDS].sort((a, b) => climateFit(b, c).score - climateFit(a, c).score);
+  const top = (c, n = 3) => rank(c).slice(0, n);
+  const bottom = (c, n = 3) => rank(c).slice(-n);
+  ok(top('hotDry').includes('earth') && top('hotDry').includes('stone'), `hot-dry favours heavy walls: ${top('hotDry').join(', ')}`);
+  ok(top('hotHumid').includes('bamboo') && bottom('hotHumid').some((id) => ['earth', 'stone', 'concrete'].includes(id)), `hot-humid favours light, breathable walls: ${top('hotHumid').join(', ')}`);
+  ok(top('cold').includes('hempcrete') && top('cold').includes('mycelium') && rank('cold').at(-1) === 'steel', `cold favours insulation, steel last: ${top('cold').join(', ')}`);
+  ok(climateFit('earth', 'hotDry').good.includes('thermal mass') && climateFit('steel', 'cold').poor === 'little insulation', 'the reasons name the property that decides');
+  const s = createState();
+  ok(roomFit(s, 'cold') === null, 'a room with no materials has no climate fit');
+  s.materials = withMaterial(null, SURFACES, 'hempcrete');
+  ok(Math.abs(roomFit(s, 'cold').score - climateFit('hempcrete', 'cold').score) < 1e-9, 'an all-hempcrete room fits exactly like hempcrete');
+  s.materials = { north: 'steel', floor: 'hempcrete' };
+  const r = roomFit(s, 'cold');
+  ok(r.score > climateFit('steel', 'cold').score && r.score < climateFit('hempcrete', 'cold').score, 'mixed surfaces average by area');
+  const d = new Design();
+  d.climate = 'hotDry';
+  d.setMaterial(['north'], 'earth', 'North wall · Rammed earth');
+  const m = d.designMessage();
+  ok(m.climate.id === 'hotDry' && m.climate.surfaces.north.band === 'Good' && m.climate.roomFit && m.climate.surfaces.east === null, 'design.json carries the climate and each surface\'s fit');
+}
+
+// ------------------------------------------------------------ Grasshopper
+section('Grasshopper: openings.json carries each surface\'s material, thickness and colour');
+{
+  const { THICKNESS, MATERIAL_IDS } = await import('../src/generate/materials.js');
+  ok(MATERIAL_IDS.every((id) => THICKNESS[id] > 0.05 && THICKNESS[id] < 0.6), 'every material has a plausible wall thickness');
+  const d = new Design();
+  const before = d.openingsMessage();
+  ok(Object.values(before.materials).every((v) => v === null) && before.climate.id === 'temperate', 'no materials: every surface null (Grasshopper keeps its own wall)');
+  ok(['type', 'room', 'units', 'frame', 'openings', 'skylights'].every((k) => k in before), 'the original keys are all still there');
+  d.climate = 'cold';
+  d.setMaterial(['north', 'east'], 'brick', 'Brick');
+  d.setMaterial(['floor'], 'clt', 'CLT');
+  const o = d.openingsMessage();
+  const n = o.materials.north;
+  ok(n.name === 'Brick' && n.thickness === THICKNESS.brick && n.reflectance === 0.2, 'a surface\'s material, reflectance and thickness');
+  ok(n.color.length === 3 && n.color.every((c) => Number.isInteger(c) && c >= 0 && c <= 255), 'its colour in sRGB 0..255 for Rhino');
+  ok(n.fit.band && o.climate.name === 'Cold' && o.materials.south === null && o.materials.floor.name === 'CLT', 'climate fit per surface, and untouched surfaces stay null');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);
