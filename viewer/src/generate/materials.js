@@ -143,6 +143,96 @@ export const MATERIALS = {
 
 export const MATERIAL_IDS = Object.keys(MATERIALS);
 
+// ----------------------------------------------------------------- climate
+/**
+ * How each material behaves thermally, each 0..1 (a simple, explainable
+ * model, not a simulation):
+ *   mass   thermal mass: stores heat and gives it back hours later
+ *   insul  insulation: slows heat flowing through the wall
+ *   damp   copes with humid air: breathable, resists mould and rot
+ */
+export const PROPS = {
+  drywall: { mass: 0.2, insul: 0.2, damp: 0.2 },
+  concrete: { mass: 0.9, insul: 0.1, damp: 0.5 },
+  brick: { mass: 0.8, insul: 0.2, damp: 0.7 },
+  cmu: { mass: 0.7, insul: 0.2, damp: 0.5 },
+  stone: { mass: 1.0, insul: 0.1, damp: 0.7 },
+  timber: { mass: 0.3, insul: 0.5, damp: 0.5 },
+  clt: { mass: 0.45, insul: 0.65, damp: 0.5 },
+  steel: { mass: 0.3, insul: 0.0, damp: 0.4 },
+  bamboo: { mass: 0.15, insul: 0.3, damp: 0.9 },
+  mycelium: { mass: 0.1, insul: 0.85, damp: 0.2 },
+  earth: { mass: 0.95, insul: 0.25, damp: 0.45 },
+  hempcrete: { mass: 0.35, insul: 0.8, damp: 0.85 },
+};
+
+/**
+ * Each climate rewards some properties (weights sum to 1). `light` is the
+ * opposite of mass: a light room cools fast once the sun is down, which a
+ * hot-humid climate (warm nights, no cool air to store) needs.
+ */
+export const CLIMATES = {
+  hotDry: { name: 'Hot-dry', note: 'big day–night swings, dry air', weights: { mass: 0.6, insul: 0.2, damp: 0.2 } },
+  hotHumid: { name: 'Hot-humid', note: 'warm nights, damp air', weights: { light: 0.4, damp: 0.5, insul: 0.1 } },
+  temperate: { name: 'Temperate', note: 'mild, with seasons', weights: { insul: 0.4, mass: 0.3, damp: 0.3 } },
+  cold: { name: 'Cold', note: 'long heating season', weights: { insul: 0.7, mass: 0.2, damp: 0.1 } },
+};
+export const CLIMATE_IDS = Object.keys(CLIMATES);
+export const CLIMATE_DEFAULT = 'temperate';
+
+const FACTOR = {
+  mass: { good: 'holds heat (thermal mass)', poor: 'little thermal mass' },
+  light: { good: 'cools fast at night', poor: 'holds heat into the night' },
+  insul: { good: 'insulates', poor: 'little insulation' },
+  damp: { good: 'handles humidity', poor: 'sensitive to damp' },
+};
+const value = (p, f) => (f === 'light' ? 1 - p.mass : p[f]);
+
+export function fitBand(score) {
+  score = Math.round(score * 100) / 100; // the band agrees with the % shown
+  if (score >= 0.6) return 'Good';
+  if (score >= 0.4) return 'Fair';
+  return 'Poor';
+}
+
+/**
+ * How well material `id` suits climate `cid`: { score 0..1, band, good, poor }.
+ * `good` names the property that helps most here, `poor` the one that costs
+ * most (null when nothing costs much).
+ */
+export function climateFit(id, cid) {
+  const p = PROPS[id], w = CLIMATES[cid]?.weights;
+  if (!p || !w) return null;
+  let score = 0, best = null, bestV = -1, worst = null, worstV = 0.08;
+  for (const [f, wt] of Object.entries(w)) {
+    const v = value(p, f);
+    score += wt * v;
+    if (wt * v > bestV) { bestV = wt * v; best = f; }
+    if (wt * (1 - v) > worstV) { worstV = wt * (1 - v); worst = f; }
+  }
+  return { score, band: fitBand(score), good: FACTOR[best].good, poor: worst ? FACTOR[worst].poor : null };
+}
+
+/**
+ * The room's climate fit: every surface with a material, weighted by its
+ * area. null when the room has no materials.
+ */
+export function roomFit(state, cid) {
+  const { x0, x1, z0, z1 } = state.bounds;
+  const W = x1 - x0, D = z1 - z0, H = state.height;
+  const area = { north: W * H, south: W * H, east: D * H, west: D * H, floor: W * D, ceiling: W * D };
+  let sum = 0, A = 0;
+  for (const s of SURFACES) {
+    const id = state.materials?.[s];
+    if (!id || !PROPS[id]) continue;
+    sum += climateFit(id, cid).score * area[s];
+    A += area[s];
+  }
+  if (!A) return null;
+  const score = sum / A;
+  return { score, band: fitBand(score) };
+}
+
 /** The material on a surface (null = none: the original neutral surface). */
 export function materialOf(state, surface) {
   const id = state.materials?.[surface];

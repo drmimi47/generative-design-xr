@@ -1,7 +1,7 @@
 import { ROOM, toRhino, round } from './config.js';
 import { WALLS, createState, cloneState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
 import { daylight, reflectances } from './generate/metrics.js';
-import { MATERIALS, SURFACES, withMaterial } from './generate/materials.js';
+import { MATERIALS, SURFACES, withMaterial, CLIMATES, CLIMATE_DEFAULT, climateFit, roomFit } from './generate/materials.js';
 
 /**
  * The single source of truth for what has been built: the design state, an
@@ -20,6 +20,9 @@ export class Design {
     this.prepare = null;
     // (state) => may the room go back to this state? (world.js: not into a neighbour)
     this.canRestore = null;
+    // The site's climate (generate/materials.js CLIMATES): one for the whole
+    // world, a setting rather than a step (it survives walking between rooms).
+    this.climate = CLIMATE_DEFAULT;
   }
 
   commit(next, entry = null) {
@@ -184,6 +187,20 @@ export class Design {
         })),
         reflectance: Object.fromEntries(Object.entries(reflectances(this.state)).map(([k, v]) => [k, round(v)])),
       },
+      // The site's climate, and how well each surface's material suits it (0..1).
+      climate: (() => {
+        const c = this.climate, room = roomFit(this.state, c);
+        return {
+          id: c,
+          name: CLIMATES[c].name,
+          roomFit: room ? { score: round(room.score), band: room.band } : null,
+          surfaces: Object.fromEntries(SURFACES.map((id) => {
+            const m = this.state.materials?.[id];
+            const f = m ? climateFit(m, c) : null;
+            return [id, f ? { score: round(f.score), band: f.band, good: f.good, poor: f.poor } : null];
+          })),
+        };
+      })(),
       history: this.history,
       // The parametric systems in the openings (src/openings), if on: visual only.
       openingSystems: this.openingSystems?.() ?? null,

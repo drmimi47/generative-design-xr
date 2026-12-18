@@ -1244,5 +1244,32 @@ section('Materials: reflectance changes the daylight score; old rooms score as b
   ok(!d.state.materials, 'taking the last material off leaves a plain room');
 }
 
+// ------------------------------------------------------------ climate
+section('Climate: each material scored on how well it suits the site');
+{
+  const { MATERIAL_IDS, CLIMATE_IDS, PROPS, climateFit, roomFit, withMaterial, SURFACES } = await import('../src/generate/materials.js');
+  ok(MATERIAL_IDS.every((id) => PROPS[id]), 'every material has thermal properties');
+  ok(CLIMATE_IDS.every((c) => MATERIAL_IDS.every((id) => { const f = climateFit(id, c); return f.score >= 0 && f.score <= 1 && f.good; })), 'every fit is a score 0..1 with a reason');
+  const rank = (c) => [...MATERIAL_IDS].sort((a, b) => climateFit(b, c).score - climateFit(a, c).score);
+  const top = (c, n = 3) => rank(c).slice(0, n);
+  const bottom = (c, n = 3) => rank(c).slice(-n);
+  ok(top('hotDry').includes('earth') && top('hotDry').includes('stone'), `hot-dry favours heavy walls: ${top('hotDry').join(', ')}`);
+  ok(top('hotHumid').includes('bamboo') && bottom('hotHumid').some((id) => ['earth', 'stone', 'concrete'].includes(id)), `hot-humid favours light, breathable walls: ${top('hotHumid').join(', ')}`);
+  ok(top('cold').includes('hempcrete') && top('cold').includes('mycelium') && rank('cold').at(-1) === 'steel', `cold favours insulation, steel last: ${top('cold').join(', ')}`);
+  ok(climateFit('earth', 'hotDry').good.includes('thermal mass') && climateFit('steel', 'cold').poor === 'little insulation', 'the reasons name the property that decides');
+  const s = createState();
+  ok(roomFit(s, 'cold') === null, 'a room with no materials has no climate fit');
+  s.materials = withMaterial(null, SURFACES, 'hempcrete');
+  ok(Math.abs(roomFit(s, 'cold').score - climateFit('hempcrete', 'cold').score) < 1e-9, 'an all-hempcrete room fits exactly like hempcrete');
+  s.materials = { north: 'steel', floor: 'hempcrete' };
+  const r = roomFit(s, 'cold');
+  ok(r.score > climateFit('steel', 'cold').score && r.score < climateFit('hempcrete', 'cold').score, 'mixed surfaces average by area');
+  const d = new Design();
+  d.climate = 'hotDry';
+  d.setMaterial(['north'], 'earth', 'North wall · Rammed earth');
+  const m = d.designMessage();
+  ok(m.climate.id === 'hotDry' && m.climate.surfaces.north.band === 'Good' && m.climate.roomFit && m.climate.surfaces.east === null, 'design.json carries the climate and each surface\'s fit');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

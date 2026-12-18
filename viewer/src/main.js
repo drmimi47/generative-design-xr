@@ -123,7 +123,13 @@ design.openingSystems = () => openings.message(); // goes out with the design (e
 // floor or the ceiling and pick one on the card. A material's reflectance
 // changes the daylight score; it shows as a clay-toned colour with thin joint
 // lines. Key M shows / hides the card.
-const materials = new MaterialsPanel({ design, laser, pointer, feel, edge, toast: (t) => hud.toast(t) });
+// The site's climate (on the same card) scores each material's fit; it goes
+// to Grasshopper with the design.
+const materials = new MaterialsPanel({
+  design, laser, pointer, feel, edge,
+  toast: (t) => hud.toast(t),
+  onClimate: () => design.send(link),
+});
 
 // "3 rooms": replace the world with three new connected rooms, every wall
 // and ceiling built, with doorways, windows and skylights (generate/demo.js),
