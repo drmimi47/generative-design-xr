@@ -6,9 +6,12 @@ Rules (all derived from the rectangle the user drew with their hand):
   * a transom (top light) when the window is taller than 1.8 m
   * a glass pane in the middle of the frame, and a sill outside
 
+Materials: in a wall given a material in the viewer, the frame is centred in
+that material's thickness (as ROOM builds it); otherwise in `wall`.
+
 Inputs
     rects      (list of Rectangle3d)  from OPENINGS.window_rects
-    wall       (float)  wall thickness, m
+    wall       (float)  wall thickness, m (walls with no material)
     profile    (float)  frame member width, m
     max_pane   (float)  widest allowed pane, m
 Outputs
@@ -18,7 +21,18 @@ Outputs
 import math
 
 import Rhino.Geometry as rg
+import scriptcontext as sc
 from System.Collections.Generic import List
+
+
+def thickness_for(plane, default):
+    """The thickness of the wall an opening is in: its material's (via OPENINGS), else `default`.
+    The opening plane's Z axis points into the room: -Y on the north wall, +X on the west ..."""
+    doc = ghenv.Component.OnPingDocument()
+    mats = sc.sticky.get("gd_materials:%s" % (doc.DocumentID if doc else ""), {}).get("surfaces") or {}
+    z = plane.ZAxis
+    side = ("north" if z.Y < 0 else "south") if abs(z.Y) > abs(z.X) else ("east" if z.X < 0 else "west")
+    return mats[side]["thickness"] if mats.get(side) else default
 
 FRAME_DEPTH = 0.07
 MULLION = 0.04
@@ -38,13 +52,14 @@ def box(plane, x0, x1, y0, y1, z0, z1):
     return rg.Box(plane, rg.Interval(x0, x1), rg.Interval(y0, y1), rg.Interval(z0, z1)).ToBrep()
 
 
-t = wall or 0.2
+t0 = wall or 0.2
 fw = profile or 0.05
 mp = max_pane or 0.9
 
 frames, glass, sills, lines = [], [], [], []
 for r in rects or []:
     pl, w, h = r.Plane, r.Width, r.Height
+    t = thickness_for(pl, t0)
     zc = -t / 2  # middle of the wall (the wall runs from z=0 back to z=-t)
     z0, z1 = zc - FRAME_DEPTH / 2, zc + FRAME_DEPTH / 2
 

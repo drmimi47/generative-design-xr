@@ -1271,5 +1271,24 @@ section('Climate: each material scored on how well it suits the site');
   ok(m.climate.id === 'hotDry' && m.climate.surfaces.north.band === 'Good' && m.climate.roomFit && m.climate.surfaces.east === null, 'design.json carries the climate and each surface\'s fit');
 }
 
+// ------------------------------------------------------------ Grasshopper
+section('Grasshopper: openings.json carries each surface\'s material, thickness and colour');
+{
+  const { THICKNESS, MATERIAL_IDS } = await import('../src/generate/materials.js');
+  ok(MATERIAL_IDS.every((id) => THICKNESS[id] > 0.05 && THICKNESS[id] < 0.6), 'every material has a plausible wall thickness');
+  const d = new Design();
+  const before = d.openingsMessage();
+  ok(Object.values(before.materials).every((v) => v === null) && before.climate.id === 'temperate', 'no materials: every surface null (Grasshopper keeps its own wall)');
+  ok(['type', 'room', 'units', 'frame', 'openings', 'skylights'].every((k) => k in before), 'the original keys are all still there');
+  d.climate = 'cold';
+  d.setMaterial(['north', 'east'], 'brick', 'Brick');
+  d.setMaterial(['floor'], 'clt', 'CLT');
+  const o = d.openingsMessage();
+  const n = o.materials.north;
+  ok(n.name === 'Brick' && n.thickness === THICKNESS.brick && n.reflectance === 0.2, 'a surface\'s material, reflectance and thickness');
+  ok(n.color.length === 3 && n.color.every((c) => Number.isInteger(c) && c >= 0 && c <= 255), 'its colour in sRGB 0..255 for Rhino');
+  ok(n.fit.band && o.climate.name === 'Cold' && o.materials.south === null && o.materials.floor.name === 'CLT', 'climate fit per surface, and untouched surfaces stay null');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

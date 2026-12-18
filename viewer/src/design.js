@@ -1,7 +1,9 @@
 import { ROOM, toRhino, round } from './config.js';
 import { WALLS, createState, cloneState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
 import { daylight, reflectances } from './generate/metrics.js';
-import { MATERIALS, SURFACES, withMaterial, CLIMATES, CLIMATE_DEFAULT, climateFit, roomFit } from './generate/materials.js';
+import {
+  MATERIALS, SURFACES, withMaterial, CLIMATES, CLIMATE_DEFAULT, climateFit, roomFit, THICKNESS, srgb,
+} from './generate/materials.js';
 
 /**
  * The single source of truth for what has been built: the design state, an
@@ -156,7 +158,26 @@ export class Design {
       frame: 'rhino-z-up',
       openings,
       skylights,
+      // Added for materials (readers that don't know them ignore them):
+      // each surface's material for Grasshopper to build (null = none: the
+      // definition's own wall thickness and layer), and the site's climate.
+      materials: this.#materialsForRhino(),
+      climate: { id: this.climate, name: CLIMATES[this.climate].name },
     };
+  }
+
+  /** Per surface: { id, name, reflectance, thickness (m), color (sRGB 0..255), fit } or null. */
+  #materialsForRhino() {
+    return Object.fromEntries(SURFACES.map((id) => {
+      const m = this.state.materials?.[id];
+      const mat = m && MATERIALS[m];
+      if (!mat) return [id, null];
+      const f = climateFit(m, this.climate);
+      return [id, {
+        id: m, name: mat.name, reflectance: mat.rho, thickness: THICKNESS[m], color: srgb(mat),
+        fit: { score: round(f.score), band: f.band },
+      }];
+    }));
   }
 
   /** Full state + generative history, for documentation and later merges. */

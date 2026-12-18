@@ -167,6 +167,28 @@ export const PROPS = {
 };
 
 /**
+ * Typical wall assembly thickness (m) for each material, as Grasshopper
+ * builds it (ROOM, outward from the interior face): one brick, one block,
+ * a CLT panel, a stud wall with boards ... A surface with no material keeps
+ * the definition's own wall thickness. The viewer itself draws every wall at
+ * WALL_T (model.js).
+ */
+export const THICKNESS = {
+  drywall: 0.15, concrete: 0.25, brick: 0.215, cmu: 0.2, stone: 0.4, timber: 0.2,
+  clt: 0.16, steel: 0.15, bamboo: 0.12, mycelium: 0.3, earth: 0.45, hempcrete: 0.3,
+};
+
+/**
+ * A material's real colour (its `hue`), sRGB 0..255, for Rhino's display and
+ * render materials. (The viewer's tint() is tuned for its own dark,
+ * daylight-only lighting, and reads washed out as a plain colour.)
+ */
+export function srgb(mat) {
+  const h = mat.hue.replace('#', '');
+  return [0, 2, 4].map((i) => parseInt(h.slice(i, i + 2), 16));
+}
+
+/**
  * Each climate rewards some properties (weights sum to 1). `light` is the
  * opposite of mass: a light room cools fast once the sun is down, which a
  * hot-humid climate (warm nights, no cool air to store) needs.

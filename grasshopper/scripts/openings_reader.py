@@ -14,7 +14,14 @@ Outputs
     door_rects     rectangles of the doorways  Y up, Z into the room,
                                                origin = lower-left corner)
     width, depth, height   interior room size (m)
-    info           status text
+    info           status text (lists each surface's material)
+
+Materials: openings.json also carries what each surface is made of
+(`materials`: north / east / south / west / floor / ceiling -> { name,
+reflectance, thickness, color, fit } or null) and the site's `climate`. They
+are shared with ROOM, WINDOW, DOORWAY and EXPORT 3DM through
+sc.sticky["gd_materials:<document id>"], so no wires change: those
+components run after this one (they take its outputs) and read it there.
 """
 import json
 import os
@@ -84,6 +91,8 @@ if live and src:
 window_rects, door_rects = [], []
 width, depth, height = 7.2, 6.0, 3.0
 info = ""
+materials, climate = {}, None
+read_ok = True  # False while the file is mid-write: keep the materials shared last time
 
 if not src:
     info = "Save this definition first (or wire a path) so openings.json can be found."
@@ -95,6 +104,7 @@ else:
             data = json.load(f)
     except (ValueError, OSError) as err:  # mid-write or malformed: try next tick
         data = None
+        read_ok = False
         info = "Could not read openings.json (%s)" % err
 
     if data is not None:
@@ -110,6 +120,18 @@ else:
             (window_rects if o["type"] == "window" else door_rects).append(rect)
         info = "%d window(s), %d doorway(s)\nupdated %s" % (
             len(window_rects), len(door_rects), data.get("timestamp", "?"))
+        materials = {k: v for k, v in (data.get("materials") or {}).items() if v}
+        climate = data.get("climate")
+        if materials:
+            info += "\nmaterials: " + ", ".join(
+                "%s %s (%.2f m)" % (k, v["name"], v["thickness"]) for k, v in sorted(materials.items()))
+        if climate and materials:
+            info += "\nclimate: %s" % climate.get("name", "?")
+
+# Share the materials with ROOM / WINDOW / DOORWAY / EXPORT 3DM (see the docstring).
+_doc = ghenv.Component.OnPingDocument()
+if read_ok:
+    sc.sticky["gd_materials:%s" % (_doc.DocumentID if _doc else "")] = {"surfaces": materials, "climate": climate}
 
 units = Rhino.RhinoDoc.ActiveDoc.ModelUnitSystem
 if units != Rhino.UnitSystem.Meters:
