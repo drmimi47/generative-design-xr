@@ -1,5 +1,7 @@
 import { ROOM, toRhino, round } from './config.js';
-import { WALLS, createState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
+import { WALLS, createState, cloneState, wallFrame, openingUV, centre, dims, skylightsOf } from './generate/model.js';
+import { daylight, reflectances } from './generate/metrics.js';
+import { MATERIALS, SURFACES, withMaterial } from './generate/materials.js';
 
 /**
  * The single source of truth for what has been built: the design state, an
@@ -43,6 +45,38 @@ export class Design {
     if (last.entry) this.history.pop();
     this.onChange?.(this.state, 'undo');
     return last.entry || { kind: 'edit' };
+  }
+
+  /**
+   * Put material `mat` (generate/materials.js; null = none) on surfaces `ids`.
+   * A step like any other: undoable, and in the history sent to Grasshopper.
+   * Returns its history entry, or null when nothing would change.
+   */
+  setMaterial(ids, mat, title) {
+    const from = Object.fromEntries(ids.map((id) => [id, this.state.materials?.[id] ?? null]));
+    if (ids.every((id) => from[id] === (mat ?? null))) return null;
+    const next = cloneState(this.state);
+    next.materials = withMaterial(this.state.materials, ids, mat);
+    if (!Object.keys(next.materials).length) delete next.materials;
+    const entry = {
+      at: new Date().toISOString(),
+      kind: 'material', // by hand, like an edge edit (no `target` / `wall`: those count the feel steps)
+      surfaces: [...ids],
+      from,
+      to: mat ?? null,
+      title,
+    };
+    this.commit(next, entry);
+    return entry;
+  }
+
+  /** The room's average daylight factor (%), cached per state (the materials card reads it every frame). */
+  metrics() {
+    if (this.dayFor !== this.state) {
+      this.dayFor = this.state;
+      this.day = daylight(this.state).avg;
+    }
+    return this.day;
   }
 
   /**
@@ -141,6 +175,15 @@ export class Design {
         })),
       },
       state: withoutEnv(this.state),
+      // What each surface is made of (null = none, the neutral surface), with
+      // its reflectance, and the room reflectances the daylight score used.
+      materials: {
+        surfaces: Object.fromEntries(SURFACES.map((id) => {
+          const m = this.state.materials?.[id] ?? null;
+          return [id, m && MATERIALS[m] ? { id: m, name: MATERIALS[m].name, reflectance: MATERIALS[m].rho } : null];
+        })),
+        reflectance: Object.fromEntries(Object.entries(reflectances(this.state)).map(([k, v]) => [k, round(v)])),
+      },
       history: this.history,
       // The parametric systems in the openings (src/openings), if on: visual only.
       openingSystems: this.openingSystems?.() ?? null,

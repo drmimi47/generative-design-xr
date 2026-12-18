@@ -87,6 +87,7 @@ export function cloneState(s) {
     ceilingLocked: s.ceilingLocked, ceilingBy: s.ceilingBy ?? null,
   };
   if (s.env) out.env = s.env; // neighbours (read-only, shared)
+  if (s.materials) out.materials = { ...s.materials }; // surface id -> material id (materials.js)
   return out;
 }
 

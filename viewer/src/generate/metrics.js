@@ -1,4 +1,5 @@
 import { WORK_PLANE, dims, openingRects, skylightRects } from './model.js';
+import { materialOf, WALL_SURFACES } from './materials.js';
 
 /**
  * How a room *feels*, as two standard, explainable measures.
@@ -85,13 +86,42 @@ export function viewFactorH(px, py, pz, s) {
 }
 
 /**
+ * The room's reflectances for the split-flux formula, from its materials
+ * (generate/materials.js), area-weighted:
+ *   avg  every surface
+ *   fw   the floor and the walls' lower halves (light from the sky, going down)
+ *   cw   the ceiling and the walls' upper halves (light from the ground, going up)
+ * A surface with no material counts with the original neutral values
+ * (R_AVG, R_FW, R_CW), so a room with no materials gets exactly those.
+ */
+export function reflectances(state) {
+  if (!state.materials) return { avg: R_AVG, fw: R_FW, cw: R_CW };
+  const { width: W, depth: D, height: H } = dims(state);
+  const rho = (s) => materialOf(state, s)?.rho;
+  let avg = 0, fw = 0, fwA = 0, cw = 0, cwA = 0;
+  const add = (r, a, zone) => {
+    avg += (r ?? R_AVG) * a;
+    if (zone === 'fw') { fw += (r ?? R_FW) * a; fwA += a; } else { cw += (r ?? R_CW) * a; cwA += a; }
+  };
+  add(rho('floor'), W * D, 'fw');
+  add(rho('ceiling'), W * D, 'cw');
+  for (const id of WALL_SURFACES) {
+    const half = (id === 'north' || id === 'south' ? W : D) * (H / 2);
+    add(rho(id), half, 'fw');
+    add(rho(id), half, 'cw');
+  }
+  return { avg: avg / (fwA + cwA), fw: fw / fwA, cw: cw / cwA };
+}
+
+/**
  * Inter-reflected component (% DF), BRE split-flux formula. Uniform in the room.
  * `glazed` = wall-opening area, `roof` = skylight area (m^2).
  */
 export function reflected(state, glazed, roof = 0) {
   const { width: W, depth: D, height: H } = dims(state);
   const A = 2 * (W * D + W * H + D * H);
-  return (0.85 / (A * (1 - R_AVG))) * (glazed * (C_SKY * R_FW + 5 * R_CW) + roof * C_ROOF * R_FW);
+  const R = reflectances(state);
+  return (0.85 / (A * (1 - R.avg))) * (glazed * (C_SKY * R.fw + 5 * R.cw) + roof * C_ROOF * R.fw);
 }
 
 /** Daylight factor statistics on the work plane. */

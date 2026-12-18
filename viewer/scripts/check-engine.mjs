@@ -1190,5 +1190,59 @@ section('Three random rooms (the "3 rooms" button)');
   ok(w.rooms.length === 3 && w.rooms.every((r) => w.isKept(r)) && d.state === w.rooms[0].state, 'loaded into the world: three kept rooms, standing in the first');
 }
 
+// ------------------------------------------------------------ materials
+section('Materials: reflectance changes the daylight score; old rooms score as before');
+{
+  const { MATERIALS, MATERIAL_IDS, SURFACES, tint, withMaterial } = await import('../src/generate/materials.js');
+  const { reflectances } = await import('../src/generate/metrics.js');
+  const lit = () => {
+    const s = createState();
+    s.walls.north.openings.push(openingFromUV(wallFrame(s, 'north'), 2, 0.9, 4.4, 2.4));
+    return s;
+  };
+  const all = (mat) => { const s = lit(); s.materials = withMaterial(null, SURFACES, mat); return s; };
+  const plain = lit();
+  const R0 = reflectances(plain);
+  ok(R0.avg === 0.5 && R0.fw === 0.3 && R0.cw === 0.7, 'a room with no materials uses exactly the original reflectances (0.5 / 0.3 / 0.7)');
+  const empty = lit(); empty.materials = {};
+  ok(Math.abs(daylight(empty).avg - daylight(plain).avg) < 1e-9, 'an empty materials map scores exactly like no materials');
+  const df = Object.fromEntries(MATERIAL_IDS.map((id) => [id, daylight(all(id)).avg]));
+  const base = daylight(plain).avg;
+  ok(df.drywall > base && df.brick < base, `white drywall is brighter than the neutral room, brick darker (${df.drywall.toFixed(2)} / ${base.toFixed(2)} / ${df.brick.toFixed(2)} % DF)`);
+  ok(df.drywall > df.mycelium && df.mycelium > df.clt && df.clt > df.brick, 'same windows: drywall > mycelium > CLT > brick');
+  const sorted = [...MATERIAL_IDS].sort((a, b) => MATERIALS[a].rho - MATERIALS[b].rho);
+  ok(sorted.every((id, i) => i === 0 || df[id] >= df[sorted[i - 1]] - 1e-9), 'daylight rises with reflectance, material by material');
+  const brickWall = lit(); brickWall.materials = { south: 'brick' };
+  ok(daylight(brickWall).avg < base && daylight(brickWall).avg > df.brick, 'one brick wall darkens the room, but less than an all-brick room');
+  // The sky component is untouched: only the reflected part changes.
+  const d0 = daylight(plain), d1 = daylight(all('brick'));
+  ok(Math.abs((d0.max - d0.irc) - (d1.max - d1.irc)) < 1e-9, 'materials change only the reflected component, not the sky seen through the windows');
+  // Copies.
+  const c = cloneState(all('timber'));
+  ok(c.materials.north === 'timber', 'cloneState keeps the materials');
+  c.materials.north = 'steel';
+  const src = all('timber');
+  ok(cloneState(src).materials !== src.materials, 'cloneState copies the materials map (no shared edits)');
+  // The search keeps them (its options are built from cloned states).
+  const rs = search({ state: all('brick'), wallId: 'north', cell: CELLS[5], seed: 3 });
+  ok(rs.top.length > 0 && rs.top.every((t) => t.state.materials?.east === 'brick'), 'every search option keeps the room\'s materials');
+  // Tints: in range, and lighter materials are drawn lighter.
+  const L = (id) => { const [r, g, b] = tint(MATERIALS[id]); return 0.2126 * r + 0.7152 * g + 0.0722 * b; };
+  ok(MATERIAL_IDS.every((id) => tint(MATERIALS[id]).every((v) => v >= 0 && v <= 1)), 'every tint is a valid colour');
+  ok(L('drywall') > L('clt') && L('clt') > L('concrete') && L('concrete') > L('brick'), 'drawn lighter in the order they reflect: drywall > CLT > concrete > brick');
+  // A step like any other: undo, history, exchange.
+  const d = new Design();
+  const e1 = d.setMaterial(['north'], 'brick', 'North wall · Brick');
+  ok(e1?.kind === 'material' && d.state.materials.north === 'brick' && d.history.length === 1, 'setting a material is a step in the history');
+  ok(d.setMaterial(['north'], 'brick', 'again') === null, 'setting the same material again changes nothing');
+  d.setMaterial(['north', 'east', 'south', 'west'], 'clt', 'All walls · CLT');
+  const msg = d.designMessage();
+  ok(msg.materials.surfaces.east.id === 'clt' && msg.materials.surfaces.floor === null && msg.state.materials.west === 'clt', 'design.json carries each surface\'s material');
+  d.undo();
+  ok(d.state.materials.north === 'brick' && !d.state.materials.east, 'undo puts the previous materials back');
+  d.setMaterial(['north'], null, 'North wall · none');
+  ok(!d.state.materials, 'taking the last material off leaves a plain room');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

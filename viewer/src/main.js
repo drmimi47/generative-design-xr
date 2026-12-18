@@ -25,6 +25,7 @@ import savedRooms from './generate/saved-rooms.json';
 import { OpeningsLayer } from './openings/layer.js';
 import { OpeningsPanel } from './openings/panel.js';
 import { feelReference } from './generate/feelField.js';
+import { MaterialsPanel } from './materialsPanel.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
@@ -116,6 +117,13 @@ world.onSwitch = (rec, { spawned, from }) => {
 const openings = new OpeningsLayer(scene, world, { renderer, room });
 const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
 design.openingSystems = () => openings.message(); // goes out with the design (exchange/design.json)
+
+// ------------------------------------------------------------ materials
+// What each surface is made of (generate/materials.js): point at a wall, the
+// floor or the ceiling and pick one on the card. A material's reflectance
+// changes the daylight score; it shows as a clay-toned colour with thin joint
+// lines. Key M shows / hides the card.
+const materials = new MaterialsPanel({ design, laser, pointer, feel, edge, toast: (t) => hud.toast(t) });
 
 // "3 rooms": replace the world with three new connected rooms, every wall
 // and ceiling built, with doorways, windows and skylights (generate/demo.js),
@@ -215,7 +223,7 @@ window.addEventListener('keydown', (e) => {
       hud.toast(
         !undone ? 'Nothing to undo' :
         undone.blocked ? "Can't undo · the room next door is in the way" :
-        undone.kind === 'edit' ? `Undid · ${undone.title}` :
+        undone.kind === 'edit' || undone.kind === 'material' ? `Undid · ${undone.title}` :
         undone.title ? `Undid · ${undone.title} on the ${undone.target === 'ceiling' ? 'ceiling' : `${undone.wall} wall`}` :
         'Undid the last change'
       );
@@ -234,6 +242,7 @@ window.addEventListener('keydown', (e) => {
     walkThrough = !walkThrough;
     hud.toast(walkThrough ? 'Walk through on · doorways and unbuilt walls' : 'Walk through off · stay in this room');
   }
+  if (k === 'm') hud.toast(materials.toggle() ? 'Materials · point at a surface, then pick' : 'Materials card hidden · M shows it');
   if (k === 't') openingsPanel.toggleLive();
   if (k === 'n') openingsPanel.next();
   if (k === 'b') openingsPanel.back();
@@ -407,6 +416,7 @@ function frame(now) {
   worldView.update(camera.position, lit); // the other rooms (only the ones near you are drawn)
   openings.update(dt, camera.position, camera);
   openingsPanel.tick();
+  materials.tick();
   // Walls clear softly as you walk up to them (not while designing one, or when you can't leave).
   const see = surfaceUniforms.uSeeOn;
   see.value += ((free && !feel.busy && !edge.active ? 1 : 0) - see.value) * (1 - Math.exp(-dt * 4));
@@ -435,4 +445,4 @@ window.addEventListener('resize', () => {
 });
 
 // Debug handle for the console.
-window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, openings, openingsPanel, renderer, labels, perf };
+window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, openings, openingsPanel, materials, renderer, labels, perf };
