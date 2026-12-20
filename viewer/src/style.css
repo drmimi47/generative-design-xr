@@ -200,6 +200,9 @@ html, body {
 .tray {
   position: absolute; bottom: 22px; width: 248px;
   padding: 11px 12px; display: grid; gap: 9px;
+  /* sways with the dial as you turn (ui/sway.js: rotateX / rotateY under the
+     camera's perspective, set on .hud), about its own centre like the dial */
+  transform-origin: 50% 50%; will-change: transform;
 }
 .tray[hidden] { display: none; }
 .tray-l { left: 20px; }

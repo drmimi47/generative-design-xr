@@ -26,6 +26,7 @@ import { OpeningsLayer } from './openings/layer.js';
 import { OpeningsPanel } from './openings/panel.js';
 import { feelReference } from './generate/feelField.js';
 import { MaterialsPanel } from './materialsPanel.js';
+import { TraySway } from './ui/sway.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
@@ -130,6 +131,12 @@ const materials = new MaterialsPanel({
   toast: (t) => hud.toast(t),
   onClimate: () => design.send(link),
 });
+
+// The two trays (openings, materials) sway with the dial as you turn, so
+// the bottom of the view reads as one instrument (ui/sway.js).
+const traySway = new TraySway(camera, document.querySelector('.hud'), [
+  document.getElementById('gen-tray'), document.getElementById('mat-tray'),
+]);
 
 // Rooms · New: replace the world with three new connected rooms, every wall
 // and ceiling built, with doorways, windows and skylights (generate/demo.js),
@@ -412,6 +419,7 @@ function frame(now) {
   renderer.domElement.classList.toggle('reticle-cursor', started && pointer.source === 'mouse' && !!laser.hit);
   feel.update(dt);
   facing.update(dt); // after the panel has placed the dial this frame
+  traySway.update(panel.tilt); // the trays sway with the dial (ui/sway.js)
   room.tick(dt);
   room.ground.position.set(camera.position.x, room.ground.position.y, camera.position.z); // the plane never ends
   // The rooms next to you (lit like yours) and the cells ahead, then the rest as massing.
