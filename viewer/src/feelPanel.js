@@ -31,7 +31,7 @@ const PX = 1600; // canvas px per panel metre
 const K = 660; // CSS px per panel metre on screen (upper bound)
 const DIST = 1.2; // camera-space distance (m)
 const BOTTOM_PX = 22; // gap between the dial and the bottom of the screen
-const SIDE_PX = 316; // keep clear of the camera monitor (bottom left)
+const SIDE_PX = 280; // keep clear of the trays either side (style.css .tray: 20 + 236 px, plus air)
 // One Helvetica-like family (see style.css), two weights, three sizes. Sizes
 // are panel metres chosen to land on the DOM scale (11 / 12.5 / 15 CSS px) at
 // the dial's usual on-screen scale (K px per metre).

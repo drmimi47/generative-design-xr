@@ -37,7 +37,7 @@
         <div class="chip glass mono-chip" id="perf" title="Render rate · resolution scale">— fps</div>
       </div>
 
-      <!-- bottom left: computer-vision monitor -->
+      <!-- top left: computer-vision monitor (only while the camera is on, key C) -->
       <aside class="vision glass">
         <div class="vision-head">
           <span class="eyebrow">Computer vision</span>
@@ -62,50 +62,53 @@
         </div>
       </aside>
 
-      <!-- top left: parametric systems in the openings (src/openings): every 3 steps they evolve -->
-      <aside class="card glass is-visible style-card" id="style-card" aria-label="Openings">
-        <div class="style-head">
+      <!-- The two trays flank the feel dial at the bottom: what the space is
+           (left: openings that evolve as you walk, and whole new rooms) and
+           what it is made of (right). Details live in hover titles; each tray
+           shows a strip of dots (the genome / the material's qualities) whose
+           words appear on the caption line when you hover a dot. -->
+
+      <!-- bottom left: parametric systems in the openings (src/openings/panel.js) -->
+      <aside class="card glass is-visible tray tray-l" id="gen-tray" aria-label="Openings">
+        <div class="tray-head">
           <span class="eyebrow">Openings</span>
           <span class="dim" id="gen-now"></span>
-          <span class="room-btns">
-            <button class="pill pill-xs" id="demo-rooms" title="Three new connected rooms, different every time: random sizes, heights, windows and skylights, every wall and ceiling built">3 rooms</button>
-            <button class="pill pill-xs" id="saved-rooms" title="The three preset rooms: the same sizes, doorways, windows and skylights every time">3 rooms preset</button>
+        </div>
+        <div class="tray-row">
+          <button class="pill pill-icon" id="gen-back" title="Previous generation (B)" aria-label="Previous generation">‹</button>
+          <button class="pill pill-main" id="gen-live" aria-pressed="false" title="A new generation every 3 steps you walk (T)">Evolve</button>
+          <button class="pill pill-icon" id="gen-next" title="Next generation (N)" aria-label="Next generation">›</button>
+        </div>
+        <div class="strip" id="genes" hidden></div>
+        <div class="tray-foot">
+          <span class="dim caption" id="gen-caption"></span>
+          <button class="link" id="gen-off" title="Take the systems out of every opening">Plain</button>
+        </div>
+        <div class="tray-foot tray-rule">
+          <span class="dim">Rooms</span>
+          <span class="tray-links">
+            <button class="link" id="demo-rooms" title="Three new connected rooms, different every time">New</button>
+            <button class="link" id="saved-rooms" title="The three preset rooms, the same every time">Preset</button>
           </span>
-        </div>
-        <button class="pill pill-main" id="gen-live" aria-pressed="false">Transform</button>
-        <div class="style-row">
-          <button class="pill" id="gen-back">Back</button>
-          <button class="pill" id="gen-next">Next</button>
-        </div>
-        <div class="dim gen-system" id="gen-system"></div>
-        <div class="genes" id="genes" hidden></div>
-        <div class="style-foot">
-          <span class="dim style-hint" id="gen-hint"></span>
-          <button class="link" id="gen-off">Plain openings</button>
         </div>
       </aside>
 
-      <!-- top right: what each surface is made of (src/materialsPanel.js); key M shows / hides it -->
-      <aside class="card glass is-visible mat-card" id="mat-card" aria-label="Materials">
-        <div class="style-head">
+      <!-- bottom right: what each surface is made of (src/materialsPanel.js); key M shows / hides it -->
+      <aside class="card glass is-visible tray tray-r" id="mat-tray" aria-label="Materials">
+        <div class="tray-head">
           <span class="eyebrow">Materials</span>
           <span class="dim" id="mat-target"></span>
         </div>
         <div class="seg mat-climate" id="mat-climate" role="group" aria-label="Climate"></div>
         <div class="mat-grid" id="mat-grid"></div>
-        <div class="mat-detail">
-          <div class="mat-name" id="mat-name"></div>
-          <div class="dim mat-rho" id="mat-rho"></div>
-          <div class="dim mat-rho" id="mat-fit"></div>
+        <div class="strip" id="mat-qualities" hidden></div>
+        <div class="tray-foot">
+          <span class="dim caption" id="mat-caption"></span>
         </div>
-        <div class="genes" id="mat-qualities" hidden></div>
-        <div class="mat-room">
-          <span class="dim style-hint" id="mat-room-fit"></span>
-        </div>
-        <div class="style-foot">
-          <span class="dim style-hint" id="mat-day"></span>
-          <span class="mat-links">
-            <button class="link" id="mat-all" title="Put this surface's material on all four walls">All walls</button>
+        <div class="tray-foot tray-rule">
+          <span class="dim" id="mat-room"></span>
+          <span class="tray-links">
+            <button class="link" id="mat-all" title="This surface's material on all four walls">All walls</button>
             <button class="link" id="mat-clear" title="Take every material off">Clear</button>
           </span>
         </div>

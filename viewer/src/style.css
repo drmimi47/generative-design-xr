@@ -112,9 +112,9 @@ html, body {
 @keyframes breathe { 50% { opacity: 0.45; } }
 @keyframes blink { 50% { opacity: 0.3; } }
 
-/* computer vision panel */
+/* computer vision panel: top left, only while the camera is on (key C) */
 .vision {
-  position: absolute; left: 20px; bottom: 20px; width: 280px; padding: 12px;
+  position: absolute; left: 20px; top: 20px; width: 280px; padding: 12px;
   transition: opacity 0.4s var(--ease), transform 0.4s var(--ease);
 }
 .vision-head { display: flex; justify-content: space-between; align-items: center; padding: 2px 4px 10px; }
@@ -191,15 +191,27 @@ html, body {
 .enter:focus-visible { outline: none; }
 #intro.is-leaving .enter { opacity: 0; transform: scale(1.03); filter: blur(4px); }
 
-/* ------------------------------------------------------- style card */
-/* Top left: transform the whole space into one of the reference styles. */
-.style-card {
-  position: absolute; top: 20px; left: 20px; width: 252px;
-  padding: 12px; display: grid; gap: 10px;
-  /* the shared .glass look: outline only, no fill of its own */
+/* ------------------------------------------------------------- trays */
+/* Two trays flank the feel dial at the bottom (feelPanel.js docks it there,
+   22 px up, and keeps SIDE_PX clear on each side for them): what the space
+   is on the left (openings, rooms), what it is made of on the right. Bottom
+   aligned with the dial, so details grow upward. Few words: the rest is in
+   hover titles and on each tray's caption line. */
+.tray {
+  position: absolute; bottom: 22px; width: 248px;
+  padding: 11px 12px; display: grid; gap: 9px;
 }
-.style-head { display: flex; justify-content: space-between; align-items: baseline; padding: 0 2px; }
-.style-head .dim { font-size: var(--fs-s); max-width: 150px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tray[hidden] { display: none; }
+.tray-l { left: 20px; }
+.tray-r { right: 20px; }
+.tray-head, .tray-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px; }
+.tray-head .dim, .tray-foot .dim { font-size: var(--fs-s); }
+.tray-head .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tray-rule { padding-top: 8px; border-top: var(--line-hair) solid rgba(255, 255, 255, 0.55); }
+.tray-links { display: flex; gap: 12px; flex: none; }
+.tray-row { display: grid; grid-template-columns: 34px 1fr 34px; gap: 6px; }
+.caption { min-height: 1.2em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
 /* Buttons match the dial's chips: a white outline, no fill; hover and "on"
    read as a heavier line (with a touch more bloom), never a filled block. */
 .pill, .seg {
@@ -217,56 +229,34 @@ html, body {
 .pill:hover, .pill:focus-visible { --lw: var(--line-regular); outline: none; }
 .pill[aria-pressed='true'] { --lw: var(--line-emphasis); }
 .pill:disabled { opacity: 0.45; cursor: default; --lw: var(--line-hair); }
-.pill-main { --lw: var(--line-regular); padding: 8px 12px; }
-.pill-s { font-size: var(--fs-s); padding: 4px 8px; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.style-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 5px; }
-.style-after { display: grid; gap: 8px; padding-top: 2px; border-top: var(--line-hair) solid rgba(255, 255, 255, 0.6); }
-.style-after[hidden] { display: none; }
-.style-row { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; padding-top: 8px; }
-.seg { display: grid; grid-template-columns: 1fr 1fr; border: var(--lw) solid #fff; border-radius: var(--r-sm); overflow: hidden; box-shadow: var(--bloom-line); transition: opacity 0.2s var(--ease); }
-.seg button { font: inherit; font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text); background: transparent; border: 0; padding: 5px 8px; cursor: pointer; text-shadow: var(--bloom-text); }
+.pill-main { --lw: var(--line-regular); padding: 7px 12px; }
+.pill-icon { padding: 0; font-size: var(--fs-l); line-height: 1; }
+#gen-live[aria-pressed='true']::after { content: ' · on'; }
+.seg { display: grid; border: var(--lw) solid #fff; border-radius: var(--r-sm); overflow: hidden; box-shadow: var(--bloom-line); }
+.seg button { font: inherit; font-size: var(--fs-s); font-weight: var(--w-medium); color: var(--text); background: transparent; border: 0; padding: 5px 2px; cursor: pointer; text-shadow: var(--bloom-text); }
 .seg button + button { border-left: var(--line-hair) solid #fff; }
 .seg button[aria-pressed='true'] { box-shadow: inset 0 0 0 var(--line-emphasis) #fff; }
-.seg.is-off { opacity: 0.5; }
-.style-foot { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 0 2px; }
-.style-hint { font-size: var(--fs-s); }
 .link { font: inherit; font-size: var(--fs-s); color: var(--text); background: none; border: 0; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; text-shadow: var(--bloom-text); }
-.pill-xs { font-size: var(--fs-s); padding: 2px 9px; margin-left: auto; border-radius: 6px; }
-.style-head { gap: 8px; align-items: center; }
-.room-btns { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; margin-left: auto; flex: none; }
-.room-btns .pill-xs { white-space: nowrap; }
+.link:disabled { opacity: 0.45; cursor: default; }
 
-/* Genes: each a track from one quality to its opposite; the dot moves with every generation, a ghost marks the last. */
-.genes { display: grid; gap: 7px; padding: 4px 2px 2px; }
-.genes[hidden] { display: none; }
-.gene { display: grid; grid-template-columns: 70px 1fr 70px; align-items: center; gap: 8px; font-size: var(--fs-s); text-shadow: var(--bloom-text); }
-.gene .g-hi { text-align: right; }
-.g-track { position: relative; height: 1px; background: rgba(255, 255, 255, 0.55); }
-.g-dot, .g-prev { position: absolute; top: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, -50%); transition: left 1.6s var(--ease); }
+/* A strip of genes (or qualities): one vertical hairline each, its dot at
+   the value (low at the bottom, high at the top), a ring where it was last
+   generation. Hover one and its two words show on the tray's caption. */
+.strip { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 40px; padding: 0 2px; }
+.strip[hidden] { display: none; }
+.strip > span { position: relative; cursor: default; }
+.strip i { position: absolute; left: 50%; top: 4px; bottom: 4px; width: var(--line-hair); transform: translateX(-50%); background: rgba(255, 255, 255, 0.5); transition: background 0.2s var(--ease); }
+.strip > span:hover i { background: #fff; }
+.g-dot, .g-prev { position: absolute; left: 50%; width: 9px; height: 9px; border-radius: 50%; transform: translate(-50%, 50%); transition: bottom 1.6s var(--ease); }
 .g-dot { background: #fff; box-shadow: 0 0 6px rgba(255, 255, 255, 0.6); }
 .g-prev { border: var(--line-hair) solid rgba(255, 255, 255, 0.7); background: transparent; }
-#gen-live[aria-pressed='true']::after { content: ' · on'; }
-.gen-system { font-size: var(--fs-s); padding: 0 2px; min-height: 1em; }
+#mat-qualities .g-dot { transition: bottom 0.35s var(--ease); }
 
-/* Top right, under the render rate: what each surface is made of (materialsPanel.js). */
-.mat-card {
-  position: absolute; top: 64px; right: 20px; width: 252px;
-  padding: 12px; display: grid; gap: 10px;
-  max-height: calc(100vh - 84px); overflow-y: auto; /* small screens: scroll, don't run off */
-}
-.mat-card[hidden] { display: none; }
-.mat-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 5px; }
-.mat-grid .pill-s { text-align: center; padding: 4px 4px; }
-.mat-detail { display: grid; gap: 3px; padding: 0 2px; }
-.mat-name { font-size: var(--fs-s); font-weight: var(--w-medium); text-shadow: var(--bloom-text); }
-.mat-rho { font-size: var(--fs-s); }
-.mat-links { display: flex; gap: 10px; flex: none; }
-.mat-links .link:disabled { opacity: 0.45; cursor: default; }
-.mat-card .g-dot { transition: left 0.35s var(--ease); }
-/* Climate: four segments; each material button shows its fit as 1-3 dots. */
+/* Materials: four climates, then the twelve materials, faded by how poorly
+   they suit the climate (full = good, fainter = fair, faintest = poor). */
 .mat-climate { grid-template-columns: repeat(4, 1fr); }
-.mat-climate button { padding: 5px 2px; }
-.mat-climate button + button { border-left: var(--line-hair) solid #fff; }
-.mat-grid .pill-s { display: grid; gap: 1px; }
-.mat-fit { font-size: 7px; letter-spacing: 2px; line-height: 1; opacity: 0.9; }
-.mat-room { padding: 0 2px; }
+.mat-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.mat-grid .pill { font-size: var(--fs-s); padding: 6px 2px; text-align: center; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mat-grid .pill[data-fit='Fair'] { opacity: 0.72; }
+.mat-grid .pill[data-fit='Poor'] { opacity: 0.42; }
+.mat-grid .pill:hover, .mat-grid .pill[aria-pressed='true'] { opacity: 1; }

@@ -112,7 +112,7 @@ world.onSwitch = (rec, { spawned, from }) => {
 
 // ------------------------------------------------------------- openings
 // Parametric systems in the openings (src/openings): screens, fins, louvers,
-// kinetic panels, waffle grids. Transform mode: every 3 steps you walk,
+// kinetic panels, waffle grids. Evolve (the left tray): every 3 steps you walk,
 // every opening's genes mutate and it morphs into its next generation.
 const openings = new OpeningsLayer(scene, world, { renderer, room });
 const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
@@ -120,10 +120,10 @@ design.openingSystems = () => openings.message(); // goes out with the design (e
 
 // ------------------------------------------------------------ materials
 // What each surface is made of (generate/materials.js): point at a wall, the
-// floor or the ceiling and pick one on the card. A material's reflectance
+// floor or the ceiling and pick one on the tray (bottom right). A material's reflectance
 // changes the daylight score; it shows as a clay-toned colour with thin joint
-// lines. Key M shows / hides the card.
-// The site's climate (on the same card) scores each material's fit; it goes
+// lines. Key M shows / hides the tray.
+// The site's climate (on the same tray) scores each material's fit; it goes
 // to Grasshopper with the design.
 const materials = new MaterialsPanel({
   design, laser, pointer, feel, edge,
@@ -131,7 +131,7 @@ const materials = new MaterialsPanel({
   onClimate: () => design.send(link),
 });
 
-// "3 rooms": replace the world with three new connected rooms, every wall
+// Rooms · New: replace the world with three new connected rooms, every wall
 // and ceiling built, with doorways, windows and skylights (generate/demo.js),
 // and stand in the middle of the first.
 document.getElementById('demo-rooms').addEventListener('click', () => {
@@ -140,17 +140,17 @@ document.getElementById('demo-rooms').addEventListener('click', () => {
   world.load(demoRooms());
   const [cx, cz] = centre(design.state);
   look.reset(cx, cz);
-  hud.toast('Three new rooms · random sizes and openings, every wall and ceiling built');
+  hud.toast('New rooms · random sizes and openings');
 });
 
-// "3 rooms preset": the three rooms you kept (generate/saved-rooms.json), the same every time.
+// Rooms · Preset: the three rooms you kept (generate/saved-rooms.json), the same every time.
 document.getElementById('saved-rooms').addEventListener('click', () => {
   if (feel.busy) feel.cancel();
   if (edge.active) edge.cancel();
   world.load(structuredClone(savedRooms));
   const [cx, cz] = centre(design.state);
   look.reset(cx, cz);
-  hud.toast('Three preset rooms');
+  hud.toast('Preset rooms');
 });
 
 // Every change (approval, edge edit, undo) is rebuilt and sent to the
@@ -248,7 +248,7 @@ window.addEventListener('keydown', (e) => {
     walkThrough = !walkThrough;
     hud.toast(walkThrough ? 'Walk through on · doorways and unbuilt walls' : 'Walk through off · stay in this room');
   }
-  if (k === 'm') hud.toast(materials.toggle() ? 'Materials · point at a surface, then pick' : 'Materials card hidden · M shows it');
+  if (k === 'm') hud.toast(materials.toggle() ? 'Materials · point at a surface, then pick' : 'Materials hidden · M shows them');
   if (k === 't') openingsPanel.toggleLive();
   if (k === 'n') openingsPanel.next();
   if (k === 'b') openingsPanel.back();
