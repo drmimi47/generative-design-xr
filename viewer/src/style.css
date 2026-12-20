@@ -200,13 +200,13 @@ html, body {
 .tray {
   position: absolute; bottom: 22px; width: 248px;
   padding: 11px 12px; display: grid; gap: 9px;
-  /* sways with the dial as you turn (ui/sway.js: rotateX / rotateY under the
-     camera's perspective, set on .hud), about its own centre like the dial */
-  transform-origin: 50% 50%; will-change: transform;
+  /* angled in toward you, and swings with the dial as you turn, hinged at
+     its outer edge (ui/sway.js, under the camera's perspective set on .hud) */
+  will-change: transform;
 }
 .tray[hidden] { display: none; }
-.tray-l { left: 20px; }
-.tray-r { right: 20px; }
+.tray-l { left: 20px; transform-origin: 0 50%; } /* turns about its outer edge (ui/sway.js) */
+.tray-r { right: 20px; transform-origin: 100% 50%; }
 .tray-head, .tray-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px; }
 .tray-head .dim, .tray-foot .dim { font-size: var(--fs-s); }
 .tray-head .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

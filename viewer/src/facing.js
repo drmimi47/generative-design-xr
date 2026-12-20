@@ -223,7 +223,7 @@ export class FacingPointer {
     this.dir.set(-Math.sin(this.lean) * ce, Math.sin(this.elev), -Math.cos(this.lean) * ce);
     const g = this.panel.dialGroup;
     const a = this.arrow;
-    this.dir.applyQuaternion(this.inv.copy(g.quaternion).invert());
+    this.dir.applyQuaternion(this.inv.copy(this.panel.group.quaternion).multiply(g.quaternion).invert()); // undo the console's swing
     this.ay.copy(this.dir).normalize();
 
     // Float it in front of the hollow along the line to the eye, so it sits

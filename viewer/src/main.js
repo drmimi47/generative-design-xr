@@ -132,8 +132,9 @@ const materials = new MaterialsPanel({
   onClimate: () => design.send(link),
 });
 
-// The two trays (openings, materials) sway with the dial as you turn, so
-// the bottom of the view reads as one instrument (ui/sway.js).
+// The two trays (openings, materials) are angled in toward you and swing
+// with the dial as you turn: the bottom of the view is one curved console
+// (ui/sway.js).
 const traySway = new TraySway(camera, document.querySelector('.hud'), [
   document.getElementById('gen-tray'), document.getElementById('mat-tray'),
 ]);
@@ -419,7 +420,7 @@ function frame(now) {
   renderer.domElement.classList.toggle('reticle-cursor', started && pointer.source === 'mouse' && !!laser.hit);
   feel.update(dt);
   facing.update(dt); // after the panel has placed the dial this frame
-  traySway.update(panel.tilt); // the trays sway with the dial (ui/sway.js)
+  traySway.update(panel.tilt); // the trays swing with the dial (ui/sway.js)
   room.tick(dt);
   room.ground.position.set(camera.position.x, room.ground.position.y, camera.position.z); // the plane never ends
   // The rooms next to you (lit like yours) and the cells ahead, then the rest as massing.

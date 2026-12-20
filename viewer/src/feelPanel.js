@@ -207,7 +207,7 @@ export class FeelPanel {
     this.hit.userData.option = 'plate';
     this.hit.renderOrder = 39;
 
-    // The dial lives in its own group so it can sway a little as you turn.
+    // The dial lives in its own group (the facing arrow sits in it).
     this.dialGroup = new THREE.Group();
     this.dial = new FeelDial(DIAL);
     this.dial.mesh.renderOrder = 41;
@@ -306,7 +306,7 @@ export class FeelPanel {
     this.hoverCell = on ? cell : null;
     // Dashes are laid out from the pointed direction (kept through the search
     // and the choice), so they sit symmetric about the arc.
-    if (on) this.dial.uniforms.uAnchor.value = sector * (Math.PI / 4);
+    if (on) this.dial.setAnchor(sector * (Math.PI / 4));
     if (!on) this.dial.layer(LAYER.GHOST, KIND.GHOST, 0);
   }
 
@@ -521,7 +521,10 @@ export class FeelPanel {
     syncLines(); // shader strokes follow the renderer's adaptive pixel ratio
     this.#place();
 
-    // A little sway as you turn: the dial lags behind the head, like a gimbal.
+    // A little sway as you turn: the instrument lags behind the head, like a
+    // gimbal. The whole group swings about the dial's centre (dial and chips
+    // together), and the trays either side swing with it, hinged at their
+    // outer edges (ui/sway.js), so the bottom of the view moves as one console.
     const yaw = this.camera.rotation.y, pitch = this.camera.rotation.x;
     if (this.lastYaw !== null && dt > 0) {
       const dy = Math.atan2(Math.sin(yaw - this.lastYaw), Math.cos(yaw - this.lastYaw)) / dt;
@@ -532,7 +535,7 @@ export class FeelPanel {
     }
     this.lastYaw = yaw;
     this.lastPitch = pitch;
-    this.dialGroup.rotation.set(this.tilt.x, this.tilt.y, 0);
+    this.group.rotation.set(this.tilt.x, this.tilt.y, 0);
 
     this.group.updateMatrixWorld(true);
     this.#syncSurface();

@@ -31,6 +31,10 @@ export const R_IN = DIAL_R.IN;
 export const R0 = DIAL_R.ZERO;
 export const RMAX = DIAL_R.MAX;
 export const R_RIM = 0.985; // the fixed outer ring (feelPanel's guides); the progress runs on it
+// Dash periods (dial units), as they are on the neutral ring: the ghost's
+// dashes, and the options' dashes (B) and dots (C). Each contour gets the
+// whole number of them nearest to these (FeelDial.update).
+const DASH_PERIOD = { ghost: (R0 * Math.PI) / 24, dashed: (R0 * Math.PI) / 16, dotted: (R0 * Math.PI) / 30 };
 
 /**
  * The colour of each feel: the one coloured thing in the UI, and it means
@@ -79,6 +83,7 @@ const frag = /* glsl */ `
   uniform float uKind[16];
   uniform float uAlpha[16];
   uniform float uStyle[16]; // options: 0 solid, 1 dashed, 2 dotted
+  uniform float uPeriod[16]; // dash period per row (dial units): a whole number of dashes fits its contour
   uniform float uHover;
   uniform float uHoverR; // pad: radius of the amount under the hand (0 = none)
   uniform float uProgress;
@@ -121,12 +126,16 @@ const frag = /* glsl */ `
     float d = arcAt(layer, ang) - arcAt(layer, uAnchor);
     return abs(mod(d + 0.5 * total, max(total, 1e-4)) - 0.5 * total);
   }
-  // 1 on a dash, 0 in a gap: dashes every period (dial units), on for a
-  // fraction of it, centred on s = 0; aa = dial units per buffer px.
-  float dashes(float s, float period, float on, float aa) {
+  // Buffer px from s (dial units along a contour) to the nearest dash of a
+  // pattern: dashes every period, each on for a fraction of it (0 = a dot),
+  // centred on s = 0; 0 on a dash's body. Measured together with the
+  // stroke's own distance (strokeDash), a dash gets round ends and a dot is
+  // a true round dot. px = buffer px per dial unit. The ends' round caps add
+  // half a stroke each, so the straight part is shortened by that much.
+  float dashGap(float s, float period, float on, float px, float w) {
     float f = abs(fract(s / period + 0.5) - 0.5) * period;
-    float h = 0.5 * on * period;
-    return 1.0 - smoothstep(h - aa, h + aa, f);
+    float h = max(0.5 * on * period - 0.5 * w * uLinePR / px, 0.0);
+    return max(f - h, 0.0) * px;
   }
 
   // Premultiplied "over".
@@ -190,11 +199,13 @@ const frag = /* glsl */ `
     vec3 hue = feelLab(leanAngle(ang));
     float strength = smoothstep(0.03, 0.34, reach);
     float body = smoothstep(0.06, 0.5, h);
-    float k = strength * (0.45 + 0.55 * body);
+    float k = strength * (0.4 + 0.6 * body);
     vec3 lab = vec3(mix(0.95, hue.x, k), hue.yz * k);
-    float core = smoothstep(0.72, 1.0, h) * strength;
-    lab.x += 0.07 * core;
-    lab.yz *= 1.0 - 0.3 * core;
+    // The core only glows a touch: the colour stays richest in the body
+    // (paling the core made the lobe read strongest at its rim).
+    float core = smoothstep(0.78, 1.0, h) * strength;
+    lab.x += 0.04 * core;
+    lab.yz *= 1.0 - 0.12 * core;
     float a = smoothstep(0.015, 0.20, h) * mix(0.28, 0.94, smoothstep(0.0, 0.35, reach));
     return vec4(oklabToSrgb(lab), a);
   }
@@ -202,17 +213,20 @@ const frag = /* glsl */ `
   float angDist(float a, float b) { return abs(mod(a - b + PI, TAU) - PI); }
 
   // Heat of the live layer at a point: a soft band between the hollow and
-  // the contour, hotter where the contour reaches further.
+  // the contour, hotter where the contour reaches further. It peaks a little
+  // inside the middle of the band and falls away to a whisper at the contour,
+  // so a lobe is strongest in its body and dissolves at its edge (rather
+  // than pooling, bright and hard-cut, against the outer ring).
   float heatAt(vec2 q) {
     float rho = length(q);
     float ang = atan(q.y, q.x);
     if (ang < 0.0) ang += TAU;
     float R = radiusAt(0.0, ang);
     float reach = (R - R0) / (RMAX - R0);
-    float inside = 1.0 - smoothstep(R - 0.02, R + 0.04, rho);
+    float inside = 1.0 - smoothstep(R - 0.06, R + 0.05, rho);
     float hollow = smoothstep(R_IN - 0.03, R_IN + 0.07, rho);
     float t = clamp((rho - R_IN) / max(R - R_IN, 0.05), 0.0, 1.3);
-    float bell = exp(-pow((t - 0.55) / 0.5, 2.0));
+    float bell = exp(-pow((t - 0.42) / 0.42, 2.0));
     float shimmer = 1.0 + 0.07 * sin(ang * 5.0 + uTime * 0.55) * sin(rho * 21.0 - uTime * 0.9);
     float h = inside * hollow * (0.18 + 0.82 * pow(reach, 0.8)) * bell * shimmer;
     float glow = (1.0 - inside) * hollow * 0.08 * exp(-max(rho - R, 0.0) / 0.06);
@@ -244,13 +258,25 @@ const frag = /* glsl */ `
     return over(dst, WHITE, a * pat * lineCore(d, w));
   }
   vec4 stroke(vec4 dst, float d, float w, float a) { return stroke(dst, d, w, a, 1.0); }
+  // The same line, broken into dashes: g = dashGap (buffer px along the
+  // line). Core and bloom follow the dashes, rounded at their ends; the faint
+  // dark diffusion stays continuous, so the line holds over a bright room.
+  vec4 strokeDash(vec4 dst, float d, float w, float a, float g) {
+    float dd = length(vec2(d, g));
+    dst = over(dst, vec3(0.0), 0.1 * a * lineDiffuse(d, w));
+    dst = over(dst, WHITE, 0.32 * a * lineBloom(dd, w));
+    return over(dst, WHITE, a * lineCore(dd, w));
+  }
 
-  // Option identity without colour: 0 solid, 1 dashed, 2 dotted. Spaced along
-  // the contour (alongFrom), sized as they were on the neutral ring.
-  float pattern(float style, float s, float aa) {
-    if (style < 0.5) return 1.0;
-    if (style < 1.5) return dashes(s, R0 * PI / 16.0, 0.62, aa);
-    return dashes(s, R0 * PI / 36.0, 0.42, aa);
+  // Option identity without colour: 0 solid, 1 dashed (round-ended), 2 dotted
+  // (round dots, a little wider than the line so they read as dots). Laid
+  // along the contour from the picked direction (alongFrom), a whole number
+  // of them round it (period, uPeriod), so they meet without a stub.
+  vec4 strokeStyled(vec4 dst, float style, float s, float period, float d, float w, float a, float px) {
+    if (style < 0.5) return stroke(dst, d, w, a);
+    if (style < 1.5) return strokeDash(dst, d, w, a, dashGap(s, period, 0.6, px, w));
+    float wd = w * 2.0;
+    return strokeDash(dst, d, wd, a, dashGap(s, period, 0.0, px, wd));
   }
 
   void main() {
@@ -263,6 +289,7 @@ const frag = /* glsl */ `
     gRho = vec2(dFdx(rho), dFdy(rho));
     float r2 = max(rho * rho, 1e-6);
     gAng = vec2(p.x * dpx.y - p.y * dpx.x, p.x * dpy.y - p.y * dpy.x) / r2; // no seam at ang = 0
+    float px = 1.0 / max(length(gRho), 1e-7); // buffer px per dial unit (for dashes along a contour)
     vec4 acc = vec4(0.0);
     float ring = smoothstep(R_IN - aa, R_IN + aa, rho) * (1.0 - smoothstep(R_RIM - aa, R_RIM + aa, rho));
 
@@ -301,12 +328,17 @@ const frag = /* glsl */ `
     {
       float e = 0.012;
       float h = heatAt(p);
-      vec3 n = normalize(vec3(-(heatAt(p + vec2(e, 0.0)) - h) / e, -(heatAt(p + vec2(0.0, e)) - h) / e, 7.0));
+      vec3 n = normalize(vec3(-(heatAt(p + vec2(e, 0.0)) - h) / e, -(heatAt(p + vec2(0.0, e)) - h) / e, 9.0));
       vec3 Ld = normalize(vec3(-0.45, 0.55, 0.7));
       float diff = clamp(dot(n, Ld), 0.0, 1.0);
       float spec = pow(max(dot(reflect(-Ld, n), vec3(0.0, 0.0, 1.0)), 0.0), 18.0);
       vec4 tc = feelColor(ang, h, reachAt(0.0, ang));
-      tc.rgb = min(vec3(1.0), tc.rgb * (0.8 + 0.26 * diff) + spec * 0.28 * smoothstep(0.1, 0.5, h));
+      // Lit mostly from the front: a soft highlight on the side facing the
+      // light, and only a hint of shade on the slope away from it (a deeper
+      // shade there darkened the lobe's outer edge into a band of deeper
+      // colour, so it seemed to pool against the ring).
+      float relief = 0.95 + 0.1 * smoothstep(0.55, 1.0, diff);
+      tc.rgb = min(vec3(1.0), tc.rgb * relief + spec * 0.22 * smoothstep(0.1, 0.5, h));
       acc = over(acc, tc.rgb, tc.a * uAlpha[0]);
     }
 
@@ -317,15 +349,15 @@ const frag = /* glsl */ `
       if (uKind[i] < 3.5 || a < 0.003) continue;
       float R = radiusAt(float(i), ang);
       float heavy = smoothstep(0.3, 0.9, a);
-      float pat = pattern(uStyle[i], alongFrom(float(i), ang), length(gRho));
-      acc = stroke(acc, contourDist(float(i), rho, ang, R), mix(LINE_REGULAR, LINE_EMPHASIS, heavy), min(1.0, a * 1.15), pat);
+      acc = strokeStyled(acc, uStyle[i], alongFrom(float(i), ang), uPeriod[i], contourDist(float(i), rho, ang, R),
+        mix(LINE_REGULAR, LINE_EMPHASIS, heavy), min(1.0, a * 1.15), px);
     }
     if (uKind[5] > 1.5 && uAlpha[5] > 0.003) {
       float R = radiusAt(5.0, ang);
       float inside = (1.0 - smoothstep(R - aa, R + aa, rho)) * smoothstep(R_IN, R_IN + 0.05, rho);
       acc = over(acc, WHITE, uAlpha[5] * 0.1 * inside);
-      float dash = dashes(alongFrom(5.0, ang), R0 * PI / 24.0, 0.55, length(gRho));
-      acc = stroke(acc, contourDist(5.0, rho, ang, R), LINE_REGULAR, uAlpha[5] * 0.95, dash);
+      float g = dashGap(alongFrom(5.0, ang), uPeriod[5], 0.55, px, LINE_REGULAR);
+      acc = strokeDash(acc, contourDist(5.0, rho, ang, R), LINE_REGULAR, uAlpha[5] * 0.95, g);
     }
 
     // The amount on the pad: an arc across the hovered sector, on top.
@@ -375,6 +407,7 @@ export class FeelDial {
       uKind: { value: new Array(ROWS).fill(0) },
       uAlpha: { value: new Array(ROWS).fill(0) },
       uStyle: { value: new Array(ROWS).fill(0) },
+      uPeriod: { value: new Array(ROWS).fill(DASH_PERIOD.ghost) },
       uHover: { value: -1 },
       uHoverR: { value: 0 },
       uProgress: { value: -1 },
@@ -400,6 +433,37 @@ export class FeelDial {
     );
     this.mesh.frustumCulled = false;
     this.echoClock = 0;
+    this.dashN = new Array(ROWS).fill(0); // dashes round each row's contour (0 = not set yet)
+    // The direction the dashes are laid out from (the picked one). It glides
+    // there the short way round, so the dashes flow to a new pick, not jump.
+    this.anchorGoal = 0;
+  }
+
+  /** Lay the dashes out from this angle (radians on the dial). */
+  setAnchor(ang) {
+    this.anchorGoal = ang;
+  }
+
+  /**
+   * A whole number of dashes round a row's contour, so they meet without a
+   * stub where the pattern closes. The count only changes once the contour
+   * has grown or shrunk well past it (no flicker between two counts), and
+   * the period eases to its new length, so dashes stretch rather than pop.
+   */
+  #dashPeriod(r, total, dt) {
+    const u = this.uniforms;
+    const kind = u.uKind.value[r], style = u.uStyle.value[r];
+    const base = r === LAYER.GHOST ? DASH_PERIOD.ghost
+      : kind === KIND.OPTION && style === 1 ? DASH_PERIOD.dashed
+        : kind === KIND.OPTION && style === 2 ? DASH_PERIOD.dotted : 0;
+    if (!base || total <= 0) return;
+    const ideal = total / base;
+    let n = this.dashN[r];
+    const fresh = !n || u.uAlpha.value[r] < 0.02; // unseen: no need to ease
+    if (fresh || Math.abs(ideal - n) > 0.7) n = this.dashN[r] = Math.max(6, Math.round(ideal));
+    const goal = total / n;
+    const p = u.uPeriod.value;
+    p[r] = fresh ? goal : p[r] + (goal - p[r]) * (1 - Math.exp(-dt * 14));
   }
 
   /** Set where a layer's contour should go (it eases there). */
@@ -426,6 +490,8 @@ export class FeelDial {
     const u = this.uniforms;
     u.uTime.value = time;
     u.uFade.value += (1 - u.uFade.value) * (1 - Math.exp(-dt * 4));
+    const da = Math.atan2(Math.sin(this.anchorGoal - u.uAnchor.value), Math.cos(this.anchorGoal - u.uAnchor.value));
+    u.uAnchor.value = (u.uAnchor.value + da * (1 - Math.exp(-dt * 10)) + Math.PI * 2) % (Math.PI * 2);
 
     // Echoes: the live contour a moment ago, re-sampled a few times a second.
     this.echoClock += dt;
@@ -459,6 +525,7 @@ export class FeelDial {
         const ra = radius(this.data[off + i]), rb = radius(this.data[off + ((i + 1) % RES)]);
         this.arc[ao + i + 1] = this.arc[ao + i] + Math.hypot(0.5 * (ra + rb) * dA, rb - ra);
       }
+      this.#dashPeriod(r, this.arc[ao + RES], dt);
     }
     this.tex.needsUpdate = true;
     this.arcTex.needsUpdate = true;
