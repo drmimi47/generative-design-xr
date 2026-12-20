@@ -69,7 +69,7 @@ export class OpeningsPanel {
         return { id, dot: col.querySelector('.g-dot'), prev: col.querySelector('.g-prev') };
       });
     }
-    el.genes.hidden = !sys;
+    el.genes.classList.toggle('is-empty', !sys); // fades; keeps its room (style.css .strip)
     this.#dots();
     this.#caption();
   }

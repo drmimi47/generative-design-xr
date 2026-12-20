@@ -175,7 +175,7 @@ export class MaterialsPanel {
     this.el.target.textContent = LABEL[this.surface];
     for (const [id, b] of Object.entries(this.buttons)) b.setAttribute('aria-pressed', String(id === current));
     // The strip: the qualities of the material under the mouse, else the surface's own.
-    this.el.qualities.hidden = !m;
+    this.el.qualities.classList.toggle('is-empty', !m); // fades; keeps its room (style.css .strip)
     if (m) for (const r of this.rows) r.dot.style.bottom = `calc(4px + ${(m.feel[r.id] * 100).toFixed(1)}% - ${(m.feel[r.id] * 8).toFixed(2)}px)`;
     const f = m ? climateFit(showId, c) : null;
     const caption = this.hoverQuality ?? (m

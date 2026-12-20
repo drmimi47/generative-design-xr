@@ -246,7 +246,12 @@ html, body {
    the value (low at the bottom, high at the top), a ring where it was last
    generation. Hover one and its two words show on the tray's caption. */
 .strip { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; height: 40px; padding: 0 2px; }
-.strip[hidden] { display: none; }
+/* Always takes its room, shown or not: a tray never changes height, so the
+   buttons above never move under the pointer (a hidden strip used to shrink
+   the tray, shift the buttons, land the pointer on another one and bring the
+   strip back: a stutter). Empty, it just fades out. */
+.strip { transition: opacity 0.25s var(--ease); }
+.strip.is-empty { opacity: 0; pointer-events: none; }
 .strip > span { position: relative; cursor: default; }
 .strip i { position: absolute; left: 50%; top: 4px; bottom: 4px; width: var(--line-hair); transform: translateX(-50%); background: rgba(255, 255, 255, 0.5); transition: background 0.2s var(--ease); }
 .strip > span:hover i { background: #fff; }
