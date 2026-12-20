@@ -170,7 +170,7 @@ export class FeelController {
     this.room.diff.setBase(this.design.state); // the before / after diff shows the change
     this.state = 'searching';
 
-    searchAsync({ state: this.design.state, wallId: this.wallId, cell, seed, amount, buildable: this.buildable, refine: this.refine })
+    searchAsync({ state: this.design.state, wallId: this.wallId, cell, seed, amount, buildable: this.buildable, refine: this.refine, climate: this.design.climate })
       .then((result) => {
         if (token !== this.token || this.state !== 'searching') return; // cancelled meanwhile
         this.result = result;
@@ -376,9 +376,10 @@ export class FeelController {
   }
 
   #field(state) {
-    let pre = this.preps.get(state);
-    if (!pre) this.preps.set(state, (pre = feelPrep(state)));
-    return feelField(state, this.camera.position, this.camera.rotation.y, this.ref, pre);
+    // (per state, and again when its systems' openness changes: design.setScreens)
+    let e = this.preps.get(state);
+    if (!e || e.screens !== state.screens) this.preps.set(state, (e = { pre: feelPrep(state), screens: state.screens }));
+    return feelField(state, this.camera.position, this.camera.rotation.y, this.ref, e.pre);
   }
 
   /** The room as built (not previews): the base for the pad's targets. */

@@ -5,6 +5,7 @@ import { CSS2DRenderer } from 'three/examples/jsm/renderers/CSS2DRenderer.js';
 
 import { VISION_URL, fieldOfView } from './config.js';
 import { RoomView } from './room.js';
+import { SUN, SUN_TIMES, setSun, onSun } from './sunlight.js';
 import { LookControls } from './look.js';
 import { HandLink } from './handLink.js';
 import { PointerInput } from './pointer.js';
@@ -27,6 +28,7 @@ import { OpeningsPanel } from './openings/panel.js';
 import { feelReference } from './generate/feelField.js';
 import { MaterialsPanel } from './materialsPanel.js';
 import { TraySway } from './ui/sway.js';
+import { HandUI } from './ui/handUI.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
@@ -118,6 +120,31 @@ world.onSwitch = (rec, { spawned, from }) => {
 const openings = new OpeningsLayer(scene, world, { renderer, room });
 const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
 design.openingSystems = () => openings.message(); // goes out with the design (exchange/design.json)
+const screensSeen = { v: -1, state: null };
+
+// ------------------------------------------------------------- sun
+// The time of day (sunlight.js SUN_TIMES): only the direct sun moves (its
+// patches, the shafts, the systems' shadows and blades); the daylight numbers
+// are for an overcast sky. North is where the walls' names say.
+const sunRow = document.getElementById('sun-times');
+const sunLinks = Object.entries(SUN_TIMES).map(([id, t]) => {
+  const b = document.createElement('button');
+  b.className = 'link';
+  b.textContent = t.label;
+  b.title = t.title;
+  b.addEventListener('click', () => {
+    setSun(t);
+    for (const [, x] of sunLinks) x.setAttribute('aria-pressed', String(x === b));
+    hud.toast(`${t.label} sun`);
+  });
+  b.setAttribute('aria-pressed', String(t.azimuth === SUN.azimuth && t.elevation === SUN.elevation));
+  sunRow.appendChild(b);
+  return [id, b];
+});
+onSun(() => {
+  room.update(room.state ?? design.state, { steady: true }); // its sun patches, worked out again
+  worldLight.resun(); // and the rooms next door
+});
 
 // ------------------------------------------------------------ materials
 // What each surface is made of (generate/materials.js): point at a wall, the
@@ -135,6 +162,8 @@ const materials = new MaterialsPanel({
 // The two trays (openings, materials) are angled in toward you and swing
 // with the dial as you turn: the bottom of the view is one curved console
 // (ui/sway.js).
+// The hand reaches the trays too (the laser only hits 3D things): ui/handUI.js.
+const handUI = new HandUI(pointer);
 const traySway = new TraySway(camera, document.querySelector('.hud'), [
   document.getElementById('gen-tray'), document.getElementById('mat-tray'),
 ]);
@@ -412,10 +441,11 @@ function frame(now) {
   updateEdgePan(dt);
 
   camera.updateMatrixWorld();
-  laser.update(started ? pointer : { ...pointer, mode: 'idle' }, dt, t);
+  const overTray = handUI.update(started); // hand over a tray: it takes the pinch, not the room
+  laser.update(started && !overTray ? pointer : { ...pointer, mode: 'idle' }, dt, t);
   edge.update(dt, pointer, edgeHoverAllowed()); // hover / drag, from this frame's ray
   room.diff.pointer = started && laser.hit && !laser.hit.option ? laser.hit.point : null; // pointed-at dimensions light up
-  if (pointer.takeSelect()) select(); // raycast above used the exact press position
+  if (pointer.takeSelect() && !handUI.press()) select(); // raycast above used the exact press position
   // In mouse mode the reticle *is* the cursor.
   renderer.domElement.classList.toggle('reticle-cursor', started && pointer.source === 'mouse' && !!laser.hit);
   feel.update(dt);
@@ -430,6 +460,13 @@ function frame(now) {
   worldLight.tick(dt, camera.position);
   worldView.update(camera.position, lit); // the other rooms (only the ones near you are drawn)
   openings.update(dt, camera.position, camera);
+  // The systems' measured openness goes on the room you are in (it dims the
+  // daylight it scores; see openings/layer.js screens()).
+  if (screensSeen.v !== openings.screensVersion || screensSeen.state !== design.state) {
+    screensSeen.v = openings.screensVersion;
+    design.setScreens(openings.screens(world.activeId));
+    screensSeen.state = design.state;
+  }
   openingsPanel.tick();
   materials.tick();
   // Walls clear softly as you walk up to them (not while designing one, or when you can't leave).

@@ -23,6 +23,19 @@ import { TAU } from './generate/metrics.js';
 
 export const SUN = { azimuth: 200, elevation: 35 }; // deg, azimuth clockwise from north
 
+/**
+ * Times of day to look at the room in (the Sun row of the Openings tray):
+ * the sun's real position at about 40 deg north at the equinox, with north
+ * where the walls' names say. Afternoon is the sun the project always had.
+ * Only the direct sun moves: the daylight numbers (metrics.js) are for an
+ * overcast sky, which looks the same from every side.
+ */
+export const SUN_TIMES = {
+  morning: { label: 'Morning', title: 'Morning sun, low from the east-southeast (9:00)', azimuth: 123, elevation: 33 },
+  afternoon: { label: 'Afternoon', title: 'Afternoon sun from the south-southwest (13:30)', azimuth: 200, elevation: 35 },
+  evening: { label: 'Evening', title: 'Evening sun, low from the west (16:30)', azimuth: 255, elevation: 16 },
+};
+
 /** Direction the sunlight travels (from the sun into the room). */
 export function sunDirection(out = new THREE.Vector3()) {
   const az = THREE.MathUtils.degToRad(SUN.azimuth), el = THREE.MathUtils.degToRad(SUN.elevation);
@@ -30,6 +43,25 @@ export function sunDirection(out = new THREE.Vector3()) {
   return out.set(Math.sin(az) * Math.cos(el), Math.sin(el), -Math.cos(az) * Math.cos(el)).negate();
 }
 const TO_SUN = sunDirection().negate();
+const sunListeners = new Set();
+
+/** Call `fn` whenever the sun moves (setSun). */
+export const onSun = (fn) => sunListeners.add(fn);
+
+/**
+ * Move the sun ({ azimuth, elevation } in deg). Everything that draws with
+ * it follows: the shared uniforms here, and every listener (onSun), which
+ * rebuilds what it worked out from the old direction (sun apertures, the
+ * massing's shading, the systems' blades and shadows).
+ */
+export function setSun({ azimuth, elevation }) {
+  if (SUN.azimuth === azimuth && SUN.elevation === elevation) return;
+  SUN.azimuth = azimuth;
+  SUN.elevation = elevation;
+  sunDirection(TO_SUN).negate();
+  daylightUniforms.uSunDir.value.copy(TO_SUN);
+  for (const fn of sunListeners) fn();
+}
 
 export const MAX_OPEN = 16;
 export { WALL_T }; // m, wall thickness (the inner face stays on the room bounds; model.js)

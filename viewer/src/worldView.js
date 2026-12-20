@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { INK } from './config.js';
 import { WALLS, WALL_T, wallFrame, openingUV, aToU, skylightsOf } from './generate/model.js';
 import { sharedWalls, distanceTo, openingsIn } from './generate/world.js';
-import { sunDirection, ROOF_T } from './sunlight.js';
+import { sunDirection, onSun, ROOF_T } from './sunlight.js';
 import { wallCells } from './room.js';
 
 /**
@@ -20,8 +20,11 @@ const T = WALL_T;
 const INSET = 0.004; // m, roof slab edges in from the walls' outer faces (no shared planes)
 const EDGE_BUILT = new THREE.Color('#b9bcc2');
 
+const shaded = new Set(); // every massing material, so they follow the sun (setSun)
+onSun(() => { for (const m of shaded) sunDirection(m.uniforms.uSun.value).negate(); });
+
 function shadeMaterial(color, amb, sunE) {
-  return new THREE.ShaderMaterial({
+  const m = new THREE.ShaderMaterial({
     uniforms: {
       uColor: { value: new THREE.Color().setStyle(color, THREE.LinearSRGBColorSpace) },
       uSun: { value: sunDirection().negate() },
@@ -46,6 +49,8 @@ function shadeMaterial(color, amb, sunE) {
         #include <colorspace_fragment>
       }`,
   });
+  shaded.add(m);
+  return m;
 }
 
 /** Collects quads ({ 4 points, normal }) and turns them into one geometry. */

@@ -39,6 +39,11 @@ export class WorldLight {
    * shaped rooms drawn here (worldView draws only their outside).
    *   phantoms  show the cells ahead (walk-through on)
    */
+  /** The sun moved (sunlight.js setSun): every room next door works out its sun patches again. */
+  resun() {
+    for (const s of this.pool) s.state = null;
+  }
+
   update(eye, { phantoms = true, dt = 1 / 60 } = {}) {
     const w = this.world;
     const want = [];

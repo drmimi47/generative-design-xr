@@ -1290,5 +1290,82 @@ section('Grasshopper: openings.json carries each surface\'s material, thickness 
   ok(n.fit.band && o.climate.name === 'Cold' && o.materials.south === null && o.materials.floor.name === 'CLT', 'climate fit per surface, and untouched surfaces stay null');
 }
 
+// ------------------------------------------------------------ finish lever
+section('The search may refinish the wall: a light lever, used with restraint');
+{
+  const { MATERIALS, withMaterial, climateFit } = await import('../src/generate/materials.js');
+  const { finishRho } = await import('../src/generate/genome.js');
+  const { score } = await import('../src/generate/search.js');
+  const cell = (id) => CELLS.find((c) => c.id === id);
+  const room = createState();
+  room.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  room.materials = withMaterial(null, ['north', 'east', 'south', 'west'], 'concrete');
+  const runs = (id, n = 3, extra = {}) => {
+    const out = [];
+    for (const wall of ['north', 'east']) for (let seed = 1; seed <= n; seed++) out.push(search({ state: room, wallId: wall, cell: cell(id), seed, ...extra }));
+    return out;
+  };
+  const finishes = (rs) => rs.flatMap((r) => r.top.filter((o) => o.ph.mat).map((o) => ({ r, o })));
+
+  const space = finishes([...runs('roomy'), ...runs('cozy')]);
+  ok(space.length === 0, `a pure space pick never refinishes the wall (${space.length} did)`);
+  const lighter = finishes([...runs('bright', 3, { amount: 1 }), ...runs('bright')]);
+  const darker = finishes(runs('dim'));
+  ok(lighter.every(({ r, o }) => finishRho(r.spec, o.ph.mat) > finishRho(r.spec, null)) && darker.every(({ r, o }) => finishRho(r.spec, o.ph.mat) < finishRho(r.spec, null)),
+    `Brighter only ever lightens the finish, Dimmer only darkens it (${lighter.length} + ${darker.length} refinished)`);
+  const all = [...lighter, ...darker, ...finishes(runs('same'))];
+  ok(all.every(({ r, o }) => Math.abs(finishRho(r.spec, o.ph.mat) - finishRho(r.spec, null)) >= 0.15 - 1e-9),
+    'a new finish is always a visible step lighter or darker (never a near-identical swap)');
+  ok(all.every(({ r, o }) => o.state.materials[r.spec.wallId] === o.ph.mat && /finish/.test(o.caption)),
+    'an option with a new finish carries it in its state and names it in its caption');
+  ok(all.length > 0, `the lever is actually used somewhere (${all.length} of the options above)`);
+
+  // The same finish on the same wall scores better where it suits the climate.
+  const spec = search({ state: room, wallId: 'north', cell: cell('same'), seed: 1 }).spec;
+  const t = targetsFor(cell('same'), { df: daylight(room).avg, volume: 40, area: 16, height: room.height }, 5);
+  const ph = (mat) => ({ d: 0, h: spec.h0, mat, windows: [] });
+  const at = (mat, climate) => score({ ...spec, climate }, ph(mat), t, descriptor(spec, ph(null))).fitness;
+  const agree = spec.finishes.filter((id) => {
+    const df = climateFit(id, 'hotDry').score - climateFit(id, 'cold').score;
+    return Math.abs(df) < 1e-9 || Math.sign(at(id, 'hotDry') - at(id, 'cold')) === Math.sign(df);
+  });
+  ok(agree.length === spec.finishes.length && at(null, 'hotDry') === at(null, 'cold'),
+    `a finish costs less where it suits the climate (${agree.length} of ${spec.finishes.length}); keeping the wall as built costs nothing either way`);
+}
+
+// ------------------------------------------------------------ screens
+section('Opening systems count: what they let through is measured, and dims the daylight');
+{
+  const { openness } = await import('../src/openings/openness.js');
+  const { build: buildSystem } = await import('../src/openings/systems.js');
+  const { transmittance } = await import('../src/generate/metrics.js');
+  const { openingKey } = await import('../src/generate/model.js');
+  const plate = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]; // a solid sheet over a 2 x 2 opening
+  ok(openness([], 1, 1) === 1 && openness(plate, 1, 1) < 0.02, 'a bare opening lets everything through, a solid sheet nothing');
+  const half = [-1, -1, 0, 0, -1, 0, 0, 1, 0, -1, -1, 0, 0, 1, 0, -1, 1, 0];
+  ok(Math.abs(openness(half, 1, 1) - 0.5) < 0.1, `a sheet over half of it lets about half through (${openness(half, 1, 1).toFixed(2)})`);
+  const ctx = { a: 0.75, b: 0.75, T: 0.3, sky: false, seed: 4, sun: [0.3, 0.6, -0.7], eye: [0, 0, 2] };
+  const kin = (v) => openness(buildSystem({ system: 'kinetic', g: { size: 0.5, open: v, fold: 0.5, reach: 0.5, follow: 0, ax: 0.5, ay: 0.5 } }, ctx).pos, ctx.a, ctx.b);
+  ok(kin(0) < kin(0.5) && kin(0.5) < kin(1), `kinetic panels let more through as they open (${[0, 0.5, 1].map((v) => kin(v).toFixed(2)).join(' < ')})`);
+
+  const room = createState();
+  room.walls.south.openings.push({ a0: -1.5, a1: 1.5, v0: 0.9, v1: 2.4, type: 'window' });
+  const clear = daylight(room).avg;
+  const [win] = openingRects(room).filter((r) => r.type === 'window');
+  const screened = cloneState(room);
+  screened.screens = { [win.key]: 0.4, '*': 0.4 };
+  ok(Math.abs(daylight(screened).avg / clear - 0.4) < 0.02, `a screen letting 40 % through cuts that window's daylight to 40 % (${clear.toFixed(2)} -> ${daylight(screened).avg.toFixed(2)} %)`);
+  const withDoor = cloneState(screened);
+  withDoor.walls.east.openings.push({ a0: -0.6, a1: 0.6, v0: 0, v1: 2.2, type: 'doorway' });
+  ok(transmittance(withDoor, openingRects(withDoor).find((r) => r.type === 'doorway')) === 1, 'a doorway never carries a system');
+  ok(cloneState(screened).screens === screened.screens, 'the screens carry over to a cloned state (an option the search tries)');
+  const moved = cloneState(screened);
+  moved.walls.south.openings[0] = { a0: -1.2, a1: 1.8, v0: 0.9, v1: 2.4, type: 'window' };
+  const [mw] = openingRects(moved);
+  moved.screens = { [win.key]: 0.4, '*': 0.7 };
+  ok(mw.key !== win.key && transmittance(moved, mw) === 0.7 && transmittance(moved, win) === 0.4,
+    'a moved window is a new opening: it takes the room\'s average screen until it gets its own');
+}
+
 console.log(failures ? `\n${failures} check(s) failed` : '\nall checks passed');
 process.exit(failures ? 1 : 0);

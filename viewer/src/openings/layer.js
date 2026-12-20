@@ -1,9 +1,10 @@
 import * as THREE from 'three';
-import { WALLS, WALL_T, wallFrame, openingUV, skylightsOf } from '../generate/model.js';
+import { WALLS, WALL_T, wallFrame, openingUV, skylightsOf, openingKey, skylightKey } from '../generate/model.js';
 import { isPassable } from '../generate/world.js';
-import { sunDirection, ROOF_T, SUN_GLSL, daylightUniforms } from '../sunlight.js';
+import { sunDirection, onSun, ROOF_T, SUN_GLSL, daylightUniforms } from '../sunlight.js';
 import { wallCells } from '../room.js';
 import { SYSTEMS, build, freshGenome, mutate, blend } from './systems.js';
+import { openness } from './openness.js';
 
 /**
  * Parametric systems in the openings (systems.js): every window and skylight
@@ -21,6 +22,12 @@ import { SYSTEMS, build, freshGenome, mutate, blend } from './systems.js';
  * The systems cast real sun shadows into the room you are in: the room's
  * own surfaces are drawn by a daylight shader, so invisible shadow catchers
  * lie over its walls, floor and ceiling (cut around the openings).
+ *
+ * And they count: once a system settles, how much sky it lets through is
+ * measured from its geometry (openness.js), and screens() hands those to the
+ * design, where they scale each opening's daylight (metrics.js). A denser
+ * generation makes the room dimmer, in the numbers as well as to the eye,
+ * and the feel search works from the room as it is now.
  */
 
 const MORPH = 1.6;            // s, one generation flowing into the next
@@ -76,7 +83,7 @@ function openingsOf(rec, state) {
       const uc = (u0 + u1) / 2, vc = (v0 + v1) / 2;
       const centre = new THREE.Vector3(f.origin[0] + f.u[0] * uc, vc, f.origin[2] + f.u[2] * uc);
       out.push({
-        key: `${rec.id}:${id}:${u0.toFixed(2)}:${u1.toFixed(2)}:${v0.toFixed(2)}:${v1.toFixed(2)}`,
+        local: openingKey(id, u0, u1, v0, v1),
         room: rec.id, sky: false, a: (u1 - u0) / 2, b: (v1 - v0) / 2, T: WALL_T, centre,
         U: new THREE.Vector3(...f.u), V: new THREE.Vector3(0, 1, 0), N: new THREE.Vector3(...f.normal),
       });
@@ -85,12 +92,13 @@ function openingsOf(rec, state) {
   for (const k of skylightsOf(state)) {
     const x0 = Math.min(k.x0, k.x1), x1 = Math.max(k.x0, k.x1), z0 = Math.min(k.z0, k.z1), z1 = Math.max(k.z0, k.z1);
     out.push({
-      key: `${rec.id}:sky:${x0.toFixed(2)}:${x1.toFixed(2)}:${z0.toFixed(2)}:${z1.toFixed(2)}:${state.height.toFixed(2)}`,
+      local: skylightKey(x0, x1, z0, z1, state.height),
       room: rec.id, sky: true, a: (x1 - x0) / 2, b: (z1 - z0) / 2, T: ROOF_T,
       centre: new THREE.Vector3((x0 + x1) / 2, state.height, (z0 + z1) / 2),
       U: new THREE.Vector3(1, 0, 0), V: new THREE.Vector3(0, 0, 1), N: new THREE.Vector3(0, -1, 0),
     });
   }
+  for (const o of out) o.key = `${rec.id}:${o.local}`;
   return out;
 }
 
@@ -124,7 +132,10 @@ export class OpeningsLayer {
     this.live = false;        // transform mode
     this.generation = 0;
     this.history = [];        // earlier generations: Map key -> genome
-    this.records = new Map(); // key -> { o, genome, from, t, mesh, old: [], builtAt }
+    this.records = new Map(); // key -> { o, genome, from, t, mesh, old: [], builtAt, open }
+    this.screensVersion = 0;  // bumps whenever a measured openness changes (see screens())
+    this.sunVersion = 0;      // bumps when the sun moves (onSun)
+    onSun(() => this.sunVersion++);
     this.walked = 0;
     this.last = null;
     this.focused = null;      // the opening you face (for the panel)
@@ -133,6 +144,26 @@ export class OpeningsLayer {
 
   get stepsLeft() {
     return Math.max(1, Math.ceil(LIVE_STEPS - this.walked / STEP));
+  }
+
+  /**
+   * How much sky each opening of room `roomId` lets through, for
+   * state.screens (metrics.js transmittance): { openingKey: 0..1, '*': the
+   * room's mean, for openings the search tries out }. null while the systems
+   * are off or none has settled yet.
+   */
+  screens(roomId) {
+    if (!this.on) return null;
+    const out = {};
+    let sum = 0, n = 0;
+    for (const [, r] of this.records) {
+      if (r.o.room !== roomId || r.open === undefined) continue;
+      out[r.o.local] = r.open;
+      sum += r.open; n++;
+    }
+    if (!n) return null;
+    out['*'] = sum / n;
+    return out;
   }
 
   /** Fill every opening with a fresh system. */
@@ -181,6 +212,7 @@ export class OpeningsLayer {
     this.history = [];
     for (const [, r] of this.records) this.#retire(r);
     this.records.clear();
+    this.screensVersion++;
     this.onChange?.();
   }
 
@@ -222,6 +254,7 @@ export class OpeningsLayer {
       if (seen.has(k)) continue;
       this.#retire(r); // the opening changed or is too far away
       this.records.delete(k);
+      if (r.open !== undefined) this.screensVersion++;
     }
   }
 
@@ -237,6 +270,14 @@ export class OpeningsLayer {
 
   #rebuild(r, genome, eye) {
     const m = build(genome, this.#context(r, eye));
+    // Settled on its genome (not mid-morph): measure what it lets through,
+    // once per genome (an attractor following you shifts it a little; that
+    // is not re-measured every step).
+    if (genome === r.genome && r.openFor !== genome) {
+      r.openFor = genome;
+      const open = openness(m.pos, r.o.a, r.o.b);
+      if (Math.abs(open - (r.open ?? -1)) > 1e-4) { r.open = open; this.screensVersion++; }
+    }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.Float32BufferAttribute(m.pos, 3));
     geo.setAttribute('normal', new THREE.Float32BufferAttribute(m.nor, 3));
@@ -293,6 +334,7 @@ export class OpeningsLayer {
 
   update(dt, eye, camera) {
     this.eye = eye;
+    sunDirection(this.travel); // (the sun may have moved: setSun)
     if (this.last) {
       const d = Math.hypot(eye.x - this.last.x, eye.z - this.last.z);
       if (d < 1) this.walked += d;
@@ -314,8 +356,11 @@ export class OpeningsLayer {
       if (morphing) r.t = Math.min(1, r.t + dt / MORPH);
       const follows = (r.genome.g.follow ?? 0) > 0.05 && r.o.room === this.world.activeId;
       const moved = r.builtAt && follows && r.builtAt.distanceTo(eye) > 0.12;
-      if (!r.mesh || morphing || moved) {
-        const g = morphing && r.from ? blend(r.from, r.genome, ease(r.t)) : r.genome;
+      const resun = r.sunAt !== this.sunVersion; // blades turn with the sun: rebuilt (and re-measured) when it moves
+      if (resun) { r.sunAt = this.sunVersion; r.openFor = null; }
+      if (!r.mesh || morphing || moved || resun) {
+        // (the last frame of a morph builds the genome itself, so it is measured: #rebuild)
+        const g = r.t < 1 && r.from ? blend(r.from, r.genome, ease(r.t)) : r.genome;
         this.#rebuild(r, g, eye);
       }
       const u = r.mesh.material.userData.u;
@@ -355,7 +400,7 @@ export class OpeningsLayer {
   /** For the design exchange: every opening's system and genes. */
   message() {
     if (!this.on) return null;
-    return { generation: this.generation, openings: [...this.records.values()].map((r) => ({ key: r.o.key, system: r.genome.system, genes: r.genome.g })) };
+    return { generation: this.generation, openings: [...this.records.values()].map((r) => ({ key: r.o.key, system: r.genome.system, genes: r.genome.g, open: r.open ?? null })) };
   }
 }
 

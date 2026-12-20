@@ -1,4 +1,5 @@
 import { WORK_PLANE, dims, openingRects, skylightRects } from './model.js';
+import { isPassable } from './world.js';
 import { materialOf, WALL_SURFACES } from './materials.js';
 
 /**
@@ -124,14 +125,31 @@ export function reflected(state, glazed, roof = 0) {
   return (0.85 / (A * (1 - R.avg))) * (glazed * (C_SKY * R.fw + 5 * R.cw) + roof * C_ROOF * R.fw);
 }
 
+/**
+ * The share of sky an opening lets in, 0..1: 1 for a clear opening, less
+ * with a system in it (openings/openness.js measures each one from its
+ * geometry; the openings layer writes them to state.screens by key). While
+ * the systems are on, a new opening (one the search is trying out) is taken
+ * to get one too, at the room's average ('*'): it will, once it is built.
+ * Doorways and walk-through openings never carry a system.
+ */
+export function transmittance(state, r) {
+  const s = state.screens;
+  if (!s || r.type === 'doorway' || (r.o && isPassable(r.o))) return 1;
+  return s[r.key] ?? s['*'] ?? 1;
+}
+
 /** Daylight factor statistics on the work plane. */
 export function daylight(state, { values = false } = {}) {
   const rects = openingRects(state);
   const skies = skylightRects(state);
+  for (const r of rects) r.t = transmittance(state, r);
+  for (const k of skies) k.t = transmittance(state, k);
   const { x0, x1, z0, z1 } = state.bounds;
+  // Glazed areas count at what gets through (a screened opening reflects less light in, too).
   let glazed = 0, roof = 0;
-  for (const r of rects) glazed += r.w * (r.v1 - r.v0);
-  for (const s of skies) roof += s.w * s.d;
+  for (const r of rects) glazed += r.t * r.w * (r.v1 - r.v0);
+  for (const s of skies) roof += s.t * s.w * s.d;
   const irc = rects.length || skies.length ? reflected(state, glazed, roof) : 0;
 
   const [nx, nz] = GRID;
@@ -143,8 +161,8 @@ export function daylight(state, { values = false } = {}) {
     for (let i = 0; i < nx; i++) {
       const px = x0 + ix + ((x1 - x0 - 2 * ix) * (i + 0.5)) / nx;
       let f = 0;
-      for (const r of rects) f += viewFactor(px, WORK_PLANE, pz, r);
-      for (const k of skies) f += viewFactorH(px, WORK_PLANE, pz, k);
+      for (const r of rects) f += r.t * viewFactor(px, WORK_PLANE, pz, r);
+      for (const k of skies) f += k.t * viewFactorH(px, WORK_PLANE, pz, k);
       const df = 100 * TAU * f + irc;
       sum += df;
       if (df < min) min = df;

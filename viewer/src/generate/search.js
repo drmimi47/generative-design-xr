@@ -1,4 +1,4 @@
-import { makeSpec, decode, encode, apply, descriptor, glazingRatio, GENES } from './genome.js';
+import { makeSpec, decode, encode, apply, descriptor, glazingRatio, GENES, HEAD as WALL_HEAD, finishRho } from './genome.js';
 import {
   makeCeilingSpec, decodeCeiling, encodeCeiling, applyCeiling, ceilingDescriptor, roofRatio,
   ceilingCaption, ceilingIdea, skylightEdits, CEIL_GENES,
@@ -7,6 +7,7 @@ import { daylight, space } from './metrics.js';
 import { LIMITS } from './model.js';
 import { targetsFor } from './targets.js';
 import { caption, idea } from './describe.js';
+import { climateFit, MATERIALS } from './materials.js';
 
 /**
  * The generative search: a small seeded genetic algorithm.
@@ -46,6 +47,13 @@ const TOUCH = 0.015;
 // A space pick keeps the windows as they are unless they must change to hold
 // the daylight (each window added, removed or resized costs this much).
 const WIN_EDIT = 0.012;
+// Refinishing the wall (genome g[2]) is a real change (the whole wall is clad
+// again): it costs about as much
+// as moving the wall a metre and a half, so it is used when it earns its place. A
+// finish that suits the site's climate poorly costs up to FINISH_CLIMATE more,
+// so the search prefers materials that make sense where the room is.
+const FINISH = 0.05;
+const FINISH_CLIMATE = 0.04;
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -69,17 +77,18 @@ const r20 = (x) => Math.round(x * 20);
  */
 const KINDS = {
   wall: {
-    GENES, HEAD: 2,
+    GENES, HEAD: WALL_HEAD,
     make: (state, id, o) => makeSpec(state, id, o),
     decode, encode, apply, descriptor, idea, caption,
     glaze: glazingRatio,
     overGlazed: (glaze) => 0.6 * Math.max(0, glaze - 0.35), // don't glaze more than 35 % of the wall
     change: (spec, ph) => 0.03 * Math.abs(ph.d) + 0.05 * Math.abs(ph.h - spec.h0),
     count: (ph) => ph.windows.length,
-    key: (ph) => [ph.d, ph.h, ...ph.windows.flatMap((w) => [w.u0, w.u1, w.v0, w.v1])].map(r20).join(','),
+    key: (ph) => [ph.d, ph.h, ...ph.windows.flatMap((w) => [w.u0, w.u1, w.v0, w.v1])].map(r20).join(',') + (ph.mat ? `|${ph.mat}` : ''),
     bars: (spec, e) => [nrm(e.ph.d, spec.dMin, spec.dMax), nrm(e.ph.h, spec.hMin, spec.hMax), Math.min(1, e.glaze / 0.6), e.ph.windows.length / 3],
     // "Different" is measured on the axis that was asked for (see idea()).
-    weights: (focus) => (focus === 'light' ? [0, 0, 1, 1, 1, 1] : focus === 'space' ? [1, 1, 0, 0, 0, 0] : [1, 1, 1, 1, 1, 1]),
+    // (the 7th: how light the wall's finish is, a light lever)
+    weights: (focus) => (focus === 'light' ? [0, 0, 1, 1, 1, 1, 1] : focus === 'space' ? [1, 1, 0, 0, 0, 0, 0] : [1, 1, 1, 1, 1, 1, 1]),
     notes: {
       closest: 'Closest this wall can get', fromOthers: 'Most of the light comes from other walls',
       noMore: 'This wall alone can’t add that much light', size: 'Room size limit reached',
@@ -141,6 +150,7 @@ export function score(spec, ph, targets, baseDesc, basePh = null) {
   const dd = Math.abs(ph.d || 0), dh = Math.abs(ph.h - spec.h0);
   let change = K.change(spec, ph) + TOUCH * ((dd > 1e-6) + (dh > 1e-6));
   if (targets.holdShape) change += HOLD_H * dh; // only light was asked for: the size holds
+  if (ph.mat) change += FINISH + FINISH_CLIMATE * (1 - (climateFit(ph.mat, spec.climate)?.score ?? 0.5));
   // "How" refinements (refinementsFor): a bias toward one lever, never a lock.
   if (targets.refine === 'height') change += 0.3 * dd;
   else if (targets.refine === 'wall') change += 0.8 * dh;
@@ -202,11 +212,21 @@ function windowEdits(a, b) {
  *                                   the ceiling is held by a cost (HOLD_H)
  *   Roomier (any)                   walls only move out, ceilings only rise
  *   Cozier (any)                    walls only move in, ceilings only drop
+ *   pure space (Roomier / Cozier)   the wall's finish stays as built (a
+ *                                   finish is a light lever)
+ *   Brighter / Dimmer (any)         a new finish only ever lighter / darker
  *   new take                        anything, as long as both feels hold
  */
 function restrict(spec, cell) {
   const wall = spec.target !== 'ceiling';
   if (cell.light && !cell.space && wall) spec.dMin = spec.dMax = 0;
+  if (!cell.light && cell.space && wall) spec.finishFree = false; // a finish is a light lever: not asked
+  // ... and it goes the way the light was asked: lighter for Brighter, darker
+  // for Dimmer (never a darker wall made up for by more glass).
+  if (cell.light && wall) {
+    const rho0 = finishRho(spec, null);
+    spec.finishes = spec.finishes.filter((id) => Math.sign(MATERIALS[id].rho - rho0) === Math.sign(cell.light));
+  }
   if (cell.space > 0) {
     if (wall) spec.dMin = Math.max(spec.dMin, 0);
     if (spec.heightFree) spec.hMin = Math.max(spec.hMin, spec.h0);
@@ -256,7 +276,7 @@ function reach(best, targets, base, cell, N, spec) {
  * One request. `target` is a wall id ('north' ...) or 'ceiling' (`wallId` is
  * accepted as the same thing, and 'ceiling' there works too).
  */
-export function search({ state, wallId, target, cell, seed = 1, amount = 5, buildable = true, refine = null, ...opts }) {
+export function search({ state, wallId, target, cell, seed = 1, amount = 5, buildable = true, refine = null, climate, ...opts }) {
   const P = { ...DEFAULTS, ...opts };
   const t0 = performance.now();
   const rnd = mulberry32(seed * 9973 + 17);
@@ -269,7 +289,7 @@ export function search({ state, wallId, target, cell, seed = 1, amount = 5, buil
   const K = KINDS[id === 'ceiling' ? 'ceiling' : 'wall'];
   const { GENES: NG, HEAD } = K;
   const isActiveGene = (i) => i >= HEAD && (i - HEAD) % 5 === 0;
-  const spec = K.make(state, id, { buildable });
+  const spec = K.make(state, id, { buildable, climate });
   restrict(spec, cell);
   const baseG = K.encode(spec);
   const basePh = K.decode(spec, Float64Array.from(baseG));

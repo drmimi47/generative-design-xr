@@ -96,11 +96,13 @@ export class OpeningsPanel {
     this.#caption();
   }
 
-  /** One line: the hovered gene's words, else the system you face, else what to do. */
+  /** One line: the hovered gene's words, else the system you face (and how open it is), else what to do. */
   #caption() {
     const L = this.layer, sys = this.#system();
     const steps = L.live ? ` · ${L.stepsLeft} step${L.stepsLeft === 1 ? '' : 's'}` : '';
-    const text = this.hoverGene ?? (!L.on ? 'Evolve, then walk' : `${sys ? sys.name : 'Face a window'}${steps}`);
+    // How much sky it lets through (measured: openness.js), the number the daylight uses.
+    const open = sys && L.focused.open !== undefined ? ` · ${Math.round(L.focused.open * 100)} % open` : '';
+    const text = this.hoverGene ?? (!L.on ? 'Evolve, then walk' : `${sys ? sys.name : 'Face a window'}${open}${steps}`);
     if (this.el.caption.textContent !== text) this.el.caption.textContent = text;
   }
 }

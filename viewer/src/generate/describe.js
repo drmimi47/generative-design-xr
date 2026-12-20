@@ -1,3 +1,6 @@
+import { MATERIALS } from './materials.js';
+import { finishRho } from './genome.js';
+
 /**
  * Plain-language captions for a generated option, so people who can't read a
  * plan still know what they are looking at: "Pushed out 1.2 m · two tall windows".
@@ -44,6 +47,12 @@ function windowsPhrase(ph, hasFixed) {
   return list.map(({ k, count }) => (count > 1 ? `${NUM[count]} ${LABEL[k][1]}` : LABEL[k][0])).join(' + ');
 }
 
+/** "drywall finish", "CLT finish", "rammed earth finish". */
+function finishPhrase(id) {
+  const name = MATERIALS[id].name;
+  return `${name === name.toUpperCase() ? name : name.toLowerCase()} finish`;
+}
+
 /**
  * The design idea in two words, e.g. "wall+/wide" or "ceiling/clerestory+tall":
  * which lever made the space (the wall, the ceiling, both, or neither) and
@@ -62,9 +71,12 @@ export function idea(spec, ph, focus = 'both') {
   // The set of window types reads as the idea ("wide + clerestory"); how many
   // of each is a variation of it.
   const kinds = [...new Set(ph.windows.map((w) => kind(w, ph.h)))].sort().join('+') || 'none';
-  if (focus === 'light') return kinds;
+  // A new finish is an idea of its own: the same windows in a lighter (or
+  // darker) wall read as a different answer, so the top 3 can offer one.
+  const finish = ph.mat ? `|${finishRho(spec, ph.mat) > finishRho(spec, null) ? 'lighter' : 'darker'}` : '';
+  if (focus === 'light') return kinds + finish;
   if (focus === 'space') return lever;
-  return `${lever}/${kinds}`;
+  return `${lever}/${kinds}${finish}`;
 }
 
 // Metres as a builder would say them: 0.15 -> "0.15", 0.6 -> "0.6", 1.05 -> "1.05"
@@ -78,6 +90,7 @@ export function caption(spec, ph) {
   const dh = ph.h - spec.h0;
   if (spec.heightFree && Math.abs(dh) >= 0.149) parts.push(`${dh > 0 ? 'higher' : 'lower'} ceiling ${m2(ph.h)} m`);
   parts.push(windowsPhrase(ph, spec.fixed.length > 0));
+  if (ph.mat) parts.push(finishPhrase(ph.mat));
   const text = parts.join(' · ');
   return text[0].toUpperCase() + text.slice(1);
 }

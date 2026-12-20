@@ -71,8 +71,18 @@ export function skylightRects(state) {
   return skylightsOf(state).map((o) => ({
     x0: o.x0, x1: o.x1, z0: o.z0, z1: o.z1, y: state.height,
     w: o.x1 - o.x0, d: o.z1 - o.z0, type: o.type || 'skylight',
+    key: skylightKey(Math.min(o.x0, o.x1), Math.max(o.x0, o.x1), Math.min(o.z0, o.z1), Math.max(o.z0, o.z1), state.height),
   }));
 }
+
+/**
+ * An opening's identity, from where it is (openings have no ids): the same
+ * opening in the same place has the same key, a moved or resized one a new
+ * one. The openings layer keys its systems this way, and state.screens (how
+ * much sky each system lets through, metrics.js) is keyed by it.
+ */
+export const openingKey = (wall, u0, u1, v0, v1) => `${wall}:${u0.toFixed(2)}:${u1.toFixed(2)}:${v0.toFixed(2)}:${v1.toFixed(2)}`;
+export const skylightKey = (x0, x1, z0, z1, h) => `sky:${x0.toFixed(2)}:${x1.toFixed(2)}:${z0.toFixed(2)}:${z1.toFixed(2)}:${h.toFixed(2)}`;
 
 // Hand-written (the search clones a state per option; ~4x faster than structuredClone).
 export function cloneState(s) {
@@ -88,6 +98,7 @@ export function cloneState(s) {
   };
   if (s.env) out.env = s.env; // neighbours (read-only, shared)
   if (s.materials) out.materials = { ...s.materials }; // surface id -> material id (materials.js)
+  if (s.screens) out.screens = s.screens; // how much sky each opening's system lets through (read-only, shared)
   return out;
 }
 
@@ -161,6 +172,7 @@ export function openingRects(state) {
         wall: id, type: o.type,
         x: f.origin[0] + f.u[0] * u0, z: f.origin[2] + f.u[2] * u0,
         ux: f.u[0], uz: f.u[2], w: u1 - u0, v0, v1,
+        key: openingKey(id, u0, u1, v0, v1), o,
       });
     }
   }

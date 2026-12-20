@@ -77,11 +77,28 @@ export class Design {
 
   /** The room's average daylight factor (%), cached per state (the materials card reads it every frame). */
   metrics() {
-    if (this.dayFor !== this.state) {
+    if (this.dayFor !== this.state || this.dayScreens !== this.state.screens) {
       this.dayFor = this.state;
+      this.dayScreens = this.state.screens;
       this.day = daylight(this.state).avg;
     }
     return this.day;
+  }
+
+  /**
+   * How much sky each opening's system lets through (openings/layer.js
+   * screens(); null = no systems). Not a step: the systems are a layer over
+   * the design, so this goes on whatever state is current, and is read by
+   * daylight() (metrics.js), the feel dial and the search. Returns true if it
+   * changed anything.
+   */
+  setScreens(screens) {
+    const same = (a, b) => a === b || (!!a && !!b && Object.keys(a).length === Object.keys(b).length && Object.keys(a).every((k) => Math.abs(a[k] - (b[k] ?? -1)) < 1e-4));
+    if (same(this.state.screens ?? null, screens ?? null)) return false;
+    if (screens) this.state.screens = screens;
+    else delete this.state.screens;
+    this.onChange?.(this.state, 'screens');
+    return true;
   }
 
   /**
@@ -223,7 +240,8 @@ export class Design {
         };
       })(),
       history: this.history,
-      // The parametric systems in the openings (src/openings), if on: visual only.
+      // The parametric systems in the openings (src/openings), if on, with how
+      // much sky each lets through (`open`, measured: it scales that opening's daylight).
       openingSystems: this.openingSystems?.() ?? null,
     };
   }

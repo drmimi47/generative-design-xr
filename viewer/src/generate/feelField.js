@@ -1,5 +1,5 @@
 import { dims, openingRects, skylightRects } from './model.js';
-import { TAU, reflected } from './metrics.js';
+import { TAU, reflected, transmittance } from './metrics.js';
 import { CELLS, cellLines } from './targets.js';
 
 /**
@@ -146,15 +146,17 @@ const focus = (theta) => ((1 + Math.cos(theta)) / 2) ** 8;
 function prep(state) {
   const rects = openingRects(state);
   const skies = skylightRects(state);
-  let glazed = 0, roof = 0;
-  for (const r of rects) glazed += r.w * (r.v1 - r.v0);
-  for (const k of skies) roof += k.w * k.d;
+  for (const r of rects) r.t = transmittance(state, r); // a system in it lets less through (metrics.js)
+  for (const k of skies) k.t = transmittance(state, k);
+  let glazed = 0, roof = 0, open = 0;
+  for (const r of rects) { glazed += r.t * r.w * (r.v1 - r.v0); open += r.w * (r.v1 - r.v0); }
+  for (const k of skies) { roof += k.t * k.w * k.d; open += k.w * k.d; }
   return {
     rects,
     skies,
     irc: rects.length || skies.length ? reflected(state, glazed, roof) : 0,
     // No openings yet: there is no daylight to judge, so light stays neutral.
-    confidence: Math.min(1, (glazed + roof) / 1.0),
+    confidence: Math.min(1, open / 1.0),
   };
 }
 
@@ -204,8 +206,8 @@ export function feelField(state, eye, yaw, ref, pre = prep(state)) {
     const th = (TWO_PI * j) / RAYS;
     const dx = -Math.sin(yaw + th), dz = -Math.cos(yaw + th);
     let f = 0;
-    for (const r of pre.rects) f += viewFactorV(e.x, e.y, e.z, dx, dz, r);
-    for (const k of pre.skies) f += viewFactorSkyV(e.x, e.y, e.z, dx, dz, k);
+    for (const r of pre.rects) f += r.t * viewFactorV(e.x, e.y, e.z, dx, dz, r);
+    for (const k of pre.skies) f += k.t * viewFactorSkyV(e.x, e.y, e.z, dx, dz, k);
     const dfv = 100 * TAU * f + pre.irc;
     const d = depth(state, e.x, e.y, e.z, dx, dz);
     L[j] = pre.confidence * Math.tanh(Math.log((dfv + 0.3) / (L_REF + 0.3)) / 1.2);

@@ -270,7 +270,7 @@ export class LightShafts {
       const direct = !!ap.sun;
       const r = direct ? ap.sun : ap.inner;
       let D;
-      if (direct) D = this.travel.clone();
+      if (direct) D = sunDirection(this.travel).clone(); // (the sun may have moved: setSun)
       else if (f === 4) D = new THREE.Vector3(0, -1, 0);
       else {
         const t = THREE.MathUtils.degToRad(SKY_TILT);

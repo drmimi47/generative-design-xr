@@ -1,4 +1,5 @@
 import { LIMITS, WALLS, wallFrame, openingUV, openingFromUV, cloneState, moveWall, skylightsOf, envRange } from './model.js';
+import { MATERIALS, MATERIAL_IDS, CLIMATE_DEFAULT, withMaterial } from './materials.js';
 
 /**
  * Genome for one request: "make the room feel like X, working on wall W".
@@ -7,12 +8,36 @@ import { LIMITS, WALLS, wallFrame, openingUV, openingFromUV, cloneState, moveWal
  *
  *   g[0]            wall offset d   (stretch out > 0, pull in < 0)
  *   g[1]            ceiling height  (fixed once another wall's step built it)
+ *   g[2]            the wall's finish: as built, or one of the materials
+ *                   (materials.js), ordered by reflectance so neighbouring
+ *                   genes are similar finishes. A light lever: a lighter
+ *                   finish bounces more daylight into the room (metrics.js
+ *                   reflectances), so "Brighter" can answer with paint as well
+ *                   as with glass. Held as built for a pure space pick.
  *   per window k:   active, position along the wall, width, sill, head
  */
 
 export const MAX_WIN = 3;
 const PER = 5;
-export const GENES = 2 + MAX_WIN * PER;
+export const HEAD = 3; // scalar genes before the window blocks
+export const GENES = HEAD + MAX_WIN * PER;
+// The finish gene: below KEEP the wall stays as built; above it, the other
+// materials share the rest evenly (so "as built" is the likeliest start).
+const KEEP = 0.4;
+const NEUTRAL_RHO = 0.5; // a wall with no material (metrics.js R_AVG)
+const RHO_STEP = 0.15; // the least change of reflectance worth a new finish
+
+/** The finish a gene value picks (a material id), or null for "as built". */
+function finishOf(spec, x) {
+  if (!spec.finishFree || x < KEEP || !spec.finishes.length) return null;
+  const n = spec.finishes.length;
+  return spec.finishes[Math.min(n - 1, Math.floor(((x - KEEP) / (1 - KEEP)) * n))];
+}
+/** A wall's reflectance with finish `mat` (null = as built). */
+export function finishRho(spec, mat) {
+  const id = mat ?? spec.mat0;
+  return id && MATERIALS[id] ? MATERIALS[id].rho : NEUTRAL_RHO;
+}
 const W_MIN = 0.6;
 const W_MAX = 4.0;
 const SILL_MAX = 1.5;
@@ -50,7 +75,7 @@ const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x);
 const norm = (x, a, b) => (b - a > 1e-9 ? clamp01((x - a) / (b - a)) : 0.5);
 
 /** Everything fixed for one request, derived from the current design state. */
-export function makeSpec(state, wallId, { buildable = true } = {}) {
+export function makeSpec(state, wallId, { buildable = true, climate = CLIMATE_DEFAULT } = {}) {
   const f = wallFrame(state, wallId);
   const { x0, x1, z0, z1 } = state.bounds;
   const L0 = f.bound[0] === 'z' ? z1 - z0 : x1 - x0; // the room dimension this wall controls
@@ -97,6 +122,15 @@ export function makeSpec(state, wallId, { buildable = true } = {}) {
     // A built ceiling stays put, except when reopening the wall that set it.
     heightFree: !state.ceilingLocked || state.ceilingBy === wallId,
     fixed, state, buildable,
+    // The finish (g[2]): what the wall is made of now, and what it could be.
+    mat0: state.materials?.[wallId] ?? null,
+    // Only a finish that is a visible step lighter or darker (RHO_STEP) is
+    // offered: a near-identical one adds a change for no difference in light.
+    finishes: MATERIAL_IDS
+      .filter((id) => Math.abs(MATERIALS[id].rho - (MATERIALS[state.materials?.[wallId]]?.rho ?? NEUTRAL_RHO)) >= RHO_STEP - 1e-9)
+      .sort((a, b) => MATERIALS[a].rho - MATERIALS[b].rho),
+    finishFree: true, // search.restrict holds it for a pure space pick
+    climate, // the site's climate: an ill-suited finish costs more (search.score)
   };
 }
 
@@ -116,7 +150,7 @@ function fit(u0, w, placed, lo, hi, gap) {
   return best;
 }
 
-/** Genes -> buildable phenotype { d, h, windows: [{u0, u1, v0, v1}] }. Repairs g in place. */
+/** Genes -> buildable phenotype { d, h, mat, windows: [{u0, u1, v0, v1}] }. Repairs g in place. mat: a new finish, or null. */
 export function decode(spec, g) {
   const { corner, headGap, minWin } = LIMITS;
   const B = spec.buildable;
@@ -134,7 +168,7 @@ export function decode(spec, g) {
 
   const cands = [];
   for (let k = 0; k < MAX_WIN; k++) {
-    const o = 2 + k * PER;
+    const o = HEAD + k * PER;
     if (g[o] < 0.5 || wMax < W_MIN || (B && !widths.length)) continue;
     let w = W_MIN + g[o + 2] * (wMax - W_MIN);
     if (B) w = nearest(widths, w);
@@ -156,7 +190,7 @@ export function decode(spec, g) {
   const placed = spec.fixed.map((o) => ({ u0: o.u0, u1: o.u1 }));
   const windows = [];
   for (const c of cands) {
-    const o = 2 + c.k * PER;
+    const o = HEAD + c.k * PER;
     const x = fit(c.u0, c.w, placed, corner, spec.len - corner, gap);
     if (x === null) { g[o] = 0.25; continue; }
     g[o + 1] = usable > c.w ? clamp01((x - corner) / (usable - c.w)) : 0;
@@ -165,7 +199,7 @@ export function decode(spec, g) {
     windows.push(win);
   }
   windows.sort((a, b) => a.u0 - b.u0);
-  return { d, h, windows };
+  return { d, h, mat: finishOf(spec, g[2]), windows };
 }
 
 /** The current design as a genome (so the search can start from "as is"). */
@@ -174,6 +208,7 @@ export function encode(spec) {
   const g = new Float64Array(GENES);
   g[0] = norm(0, spec.dMin, spec.dMax);
   g[1] = spec.heightFree ? norm(spec.h0, spec.hMin, spec.hMax) : 0.5;
+  g[2] = KEEP / 2; // as built
   const usable = spec.len - 2 * corner;
   const wMax = Math.min(W_MAX, usable);
   const wins = spec.state.walls[spec.wallId].openings
@@ -182,7 +217,7 @@ export function encode(spec) {
     .sort((a, b) => a[0] - b[0])
     .slice(0, MAX_WIN);
   for (let k = 0; k < MAX_WIN; k++) {
-    const o = 2 + k * PER;
+    const o = HEAD + k * PER;
     if (k >= wins.length) {
       g[o] = 0.25;
       g[o + 1] = g[o + 2] = g[o + 3] = g[o + 4] = 0.5;
@@ -210,6 +245,7 @@ export function apply(spec, ph) {
     ...wall.openings.filter((o) => o.type !== 'window'),
     ...ph.windows.map((w) => openingFromUV(spec.frame, w.u0, w.v0, w.u1, w.v1, 'window')),
   ];
+  if (ph.mat) s.materials = withMaterial(s.materials, [spec.wallId], ph.mat);
   return s;
 }
 
@@ -229,6 +265,10 @@ export function descriptor(spec, ph) {
     n / MAX_WIN,
     n ? sill / n / SILL_MAX : 0,
     n ? mid / n / spec.len : 0.5,
+    // How light the wall's finish is, at half weight: a new finish alone is
+    // a smaller idea than new windows, so it must not be the cheap way for
+    // "New take" (rewarded for being different) to look different.
+    0.5 * finishRho(spec, ph.mat),
   ];
 }
 
