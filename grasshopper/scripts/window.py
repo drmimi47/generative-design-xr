@@ -9,8 +9,9 @@ Rules (all derived from the rectangle the user drew with their hand):
 Screens: a window that carries one of the viewer's opening systems (a
 Voronoi screen, fins, louvers ... see OPENINGS) gets that very pattern as a
 mesh, in place of its glass and mullions, like the viewer shows it; its
-outer frame and sill stay. The screens come out with the sills (they preview
-in the same light grey; EXPORT 3DM puts them on Window::Screen).
+outer frame and sill stay. The screens come out with the sills, as Breps
+(every input downstream takes Breps) tagged gd_kind = screen: they preview in
+the same light grey, and EXPORT 3DM puts them on Window::Screen.
 
 Materials: in a wall given a material in the viewer, the frame is centred in
 that material's thickness (as ROOM builds it); otherwise in `wall`.
@@ -21,7 +22,7 @@ Inputs
     profile    (float)  frame member width, m
     max_pane   (float)  widest allowed pane, m
 Outputs
-    frames, glass, sills   (Breps; sills also carries the screens, as Meshes)
+    frames, glass, sills   (Breps; sills also carries the screens)
     info                   summary text
 """
 import math
@@ -43,6 +44,17 @@ def thickness_for(plane, default):
 def shared_screens():
     doc = ghenv.Component.OnPingDocument()
     return sc.sticky.get("gd_screens:%s" % (doc.DocumentID if doc else ""), [])
+
+
+def screen_brep(s):
+    """A screen's mesh as a Brep (cached on it: the mesh only changes with a new file)."""
+    if "brep" not in s:
+        b = rg.Brep.CreateFromMesh(s["mesh"], True)
+        if b:
+            b.SetUserString("gd_kind", "screen")
+            b.SetUserString("system", str(s.get("system")))
+        s["brep"] = b
+    return s["brep"]
 
 FRAME_DEPTH = 0.07
 MULLION = 0.04
@@ -84,7 +96,9 @@ for r in rects or []:
     if screen:  # the system fills the opening: outer frame, the pattern, the sill
         frames += [box(pl, *m, z0, z1) for m in members]
         sills.append(box(pl, -0.04, w + 0.04, -0.035, 0, -t - 0.05, -t / 2))
-        sills.append(screen["mesh"])
+        b = screen_brep(screen)
+        if b:
+            sills.append(b)
         lines.append("%.2f x %.2f m · %s screen" % (w, h, screen["system"]))
         continue
     panes = max(1, math.ceil((w - 2 * fw) / mp))

@@ -136,10 +136,9 @@ const openings = new OpeningsLayer(scene, world, { renderer, room });
 const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
 design.openingSystems = () => openings.message(); // goes out with the design (exchange/design.json)
 design.openingScreens = () => openings.screenMeshes(world.activeId); // ... and their meshes (exchange/openings.json)
+// Grasshopper follows the systems too: when a generation settles, its measured
+// openness changes the design (setScreens), which sends the room (onChange).
 const screensSeen = { v: -1, state: null };
-// Grasshopper follows the systems too: when a generation settles (its openness
-// is measured), the room goes out again, at most about once a second.
-let screensSendAt = 0;
 
 // ------------------------------------------------------------- sun
 // The time of day (sunlight.js SUN_TIMES): only the direct sun moves (its
@@ -490,11 +489,6 @@ function frame(now) {
     screensSeen.v = openings.screensVersion;
     design.setScreens(openings.screens(world.activeId));
     screensSeen.state = design.state;
-    screensSendAt ||= performance.now() + 800;
-  }
-  if (screensSendAt && performance.now() >= screensSendAt) {
-    screensSendAt = 0;
-    if (world.isKept(world.active)) design.send(link);
   }
   openingsPanel.tick();
   materials.tick();
@@ -528,7 +522,8 @@ window.addEventListener('resize', () => {
 /**
  * ?film&shot=<name> (dev server only): play scripts/shots/<name>.js on its
  * own, with no automation attached to the tab. The page first fills with a
- * calibration colour for 1.5 s (where and when the footage starts), and each
+ * calibration colour for 8 s (time to bring the window forward; its end marks
+ * where and when the footage starts), and each
  * event is logged by the dev server (vite.config.js /__shot).
  */
 const SHOT = import.meta.env.DEV ? new URLSearchParams(location.search).get('shot') : null;
@@ -562,9 +557,10 @@ if (SHOT) {
  * side), as a PNG blob: what the canvas shows (the room, the dial and its
  * chips; not the DOM trays). `pose` ({ position, target, fov }) renders from a
  * free camera instead (aerials), without what is attached to your view (the
- * dial). The screen's own resolution comes back afterwards.
+ * dial). `cursor: false` leaves out the cursor (its ring and the grid it
+ * lights). The screen's own resolution comes back afterwards.
  */
-async function renderStill({ height = 3000, pose = null } = {}) {
+async function renderStill({ height = 3000, pose = null, cursor = true } = {}) {
   const prev = pixelRatio;
   renderer.setPixelRatio(height / window.innerHeight);
   renderer.setSize(window.innerWidth, window.innerHeight);
@@ -577,7 +573,11 @@ async function renderStill({ height = 3000, pose = null } = {}) {
     cam.lookAt(pose.target.x, pose.target.y, pose.target.z);
     for (const [c] of attached) c.visible = false;
   }
+  const hide = cursor ? [] : [
+    [laser.reticle, 'visible', false], [surfaceUniforms.uRingAmt, 'value', 0], [surfaceUniforms.uHoverAmt, 'value', 0],
+  ].map(([o, k, v]) => { const was = o[k]; o[k] = v; return [o, k, was]; });
   renderer.render(scene, cam);
+  for (const [o, k, was] of hide) o[k] = was;
   const blob = await new Promise((r) => renderer.domElement.toBlob(r, 'image/png')); // (a snapshot taken at the call)
   for (const [c, v] of attached) c.visible = v;
   setPixelRatio(prev);

@@ -387,8 +387,8 @@ export class Director {
    * renders from a free camera, e.g. an aerial of the world. Resolves with
    * { file, width, height }.
    */
-  async still(name, { height = 3000, pose = null } = {}) {
-    const blob = await this.ctx.still({ height, pose });
+  async still(name, { height = 3000, pose = null, cursor = true } = {}) {
+    const blob = await this.ctx.still({ height, pose, cursor });
     const res = await fetch(`/__capture?name=${encodeURIComponent(name)}`, { method: 'POST', body: blob });
     if (!res.ok) throw new Error(`capture failed (${res.status}): run the dev server`);
     const { file } = await res.json();
