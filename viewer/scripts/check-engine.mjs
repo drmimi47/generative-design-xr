@@ -1339,7 +1339,6 @@ section('Opening systems count: what they let through is measured, and dims the 
   const { openness } = await import('../src/openings/openness.js');
   const { build: buildSystem } = await import('../src/openings/systems.js');
   const { transmittance } = await import('../src/generate/metrics.js');
-  const { openingKey } = await import('../src/generate/model.js');
   const plate = [-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, -1, 0, 1, 1, 0, -1, 1, 0]; // a solid sheet over a 2 x 2 opening
   ok(openness([], 1, 1) === 1 && openness(plate, 1, 1) < 0.02, 'a bare opening lets everything through, a solid sheet nothing');
   const half = [-1, -1, 0, 0, -1, 0, 0, 1, 0, -1, -1, 0, 0, 1, 0, -1, 1, 0];
@@ -1353,7 +1352,8 @@ section('Opening systems count: what they let through is measured, and dims the 
   const clear = daylight(room).avg;
   const [win] = openingRects(room).filter((r) => r.type === 'window');
   const screened = cloneState(room);
-  screened.screens = { [win.key]: 0.4, '*': 0.4 };
+  const { rectKey } = await import('../src/generate/model.js');
+  screened.screens = { [rectKey(win)]: 0.4, '*': 0.4 };
   ok(Math.abs(daylight(screened).avg / clear - 0.4) < 0.02, `a screen letting 40 % through cuts that window's daylight to 40 % (${clear.toFixed(2)} -> ${daylight(screened).avg.toFixed(2)} %)`);
   const withDoor = cloneState(screened);
   withDoor.walls.east.openings.push({ a0: -0.6, a1: 0.6, v0: 0, v1: 2.2, type: 'doorway' });
@@ -1362,8 +1362,8 @@ section('Opening systems count: what they let through is measured, and dims the 
   const moved = cloneState(screened);
   moved.walls.south.openings[0] = { a0: -1.2, a1: 1.8, v0: 0.9, v1: 2.4, type: 'window' };
   const [mw] = openingRects(moved);
-  moved.screens = { [win.key]: 0.4, '*': 0.7 };
-  ok(mw.key !== win.key && transmittance(moved, mw) === 0.7 && transmittance(moved, win) === 0.4,
+  moved.screens = { [rectKey(win)]: 0.4, '*': 0.7 };
+  ok(rectKey(mw) !== rectKey(win) && transmittance(moved, mw) === 0.7 && transmittance(moved, win) === 0.4,
     'a moved window is a new opening: it takes the room\'s average screen until it gets its own');
 }
 

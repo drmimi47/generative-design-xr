@@ -248,6 +248,9 @@ html, body {
 .seg button.is-hand-hover { box-shadow: inset 0 0 0 var(--line-regular) #fff; }
 .seg button[aria-pressed='true'].is-hand-hover { box-shadow: inset 0 0 0 var(--line-emphasis) #fff; }
 
+/* A script has the cursor (director.js): the system arrow stays out of the footage. */
+body.is-scripted, body.is-scripted * { cursor: none !important; }
+
 /* The hand's ring over a tray (ui/handUI.js): the room's reticle, flat. It
    closes a little on a pinch, as the reticle does. */
 .hand-ring {

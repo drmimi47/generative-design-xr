@@ -325,10 +325,18 @@ export function search({ state, wallId, target, cell, seed = 1, amount = 5, buil
 
   // ------------------------------------------------------------ evaluate
   const archive = new Map();
+  // A GA meets the same design again and again (elites, a converging
+  // population): its score is the same every time, so it is worked out once.
+  // Keyed by the exact design (JSON of the phenotype, full precision), so two
+  // designs never share a score.
+  const scored = new Map();
   let evaluated = 0;
   const evaluate = (g) => {
     const ph = K.decode(spec, g);
-    const e = { g, ph, ...score(spec, ph, targets, baseDesc, basePh), idea: K.idea(spec, ph, focus), r: 0 };
+    const exact = JSON.stringify(ph);
+    let sc = scored.get(exact);
+    if (!sc) scored.set(exact, (sc = { ...score(spec, ph, targets, baseDesc, basePh), idea: K.idea(spec, ph, focus) }));
+    const e = { g, ph, ...sc, r: 0 };
     evaluated++;
     const key = K.key(ph);
     const prev = archive.get(key);

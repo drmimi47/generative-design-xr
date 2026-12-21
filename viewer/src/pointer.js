@@ -32,6 +32,10 @@ export class PointerInput extends EventTarget {
     this.lastMouseAt = 0;
     this.lastClicks = null;
     this.mouseInside = false;
+    // Driven by a script (director.js) as a mouse: it sets mx / my and keeps
+    // lastMouseAt fresh; `pressing` shows the press the way a pinch does.
+    this.scripted = false;
+    this.pressing = false;
 
     // Track the mouse across the whole window (the canvas is full-screen), so
     // the screen edges and corners work even under the passive HUD panels.
@@ -133,7 +137,7 @@ export class PointerInput extends EventTarget {
       this.ty = this.my;
       this.x = this.tx;
       this.y = this.ty;
-      this.mode = 'hover';
+      this.mode = this.scripted && this.pressing ? 'press' : 'hover';
     } else if (this.source === 'hand') {
       // Camera runs at ~30 Hz; interpolate to the display rate.
       const k = 1 - Math.exp(-dt * 45);

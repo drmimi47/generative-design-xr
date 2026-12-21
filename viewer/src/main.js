@@ -29,6 +29,7 @@ import { feelReference } from './generate/feelField.js';
 import { MaterialsPanel } from './materialsPanel.js';
 import { TraySway } from './ui/sway.js';
 import { HandUI } from './ui/handUI.js';
+import { Director } from './director.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
@@ -164,6 +165,9 @@ const materials = new MaterialsPanel({
 // (ui/sway.js).
 // The hand reaches the trays too (the laser only hits 3D things): ui/handUI.js.
 const handUI = new HandUI(pointer);
+// A script can drive the viewer through these same inputs (footage, walkthroughs): director.js.
+const director = new Director({ camera, look, pointer, panel, feel, design, enter: () => enter(), started: () => started });
+window.director = director;
 const traySway = new TraySway(camera, document.querySelector('.hud'), [
   document.getElementById('gen-tray'), document.getElementById('mat-tray'),
 ]);
@@ -392,7 +396,8 @@ function updateEdgePan(dt) {
       handEdgeTime = inZone ? handEdgeTime + dt : 0;
       const gate = THREE.MathUtils.smoothstep(handEdgeTime, HAND_DWELL, HAND_DWELL + 0.25);
       want = { l: w.l * gate, r: w.r * gate, t: w.t * gate, b: w.b * gate };
-    } else if (pointer.mouseInside && !pointer.overUI && !look.drag && pointer.mx !== undefined) {
+    } else if (pointer.mouseInside && !pointer.overUI && !look.drag && pointer.mx !== undefined && !pointer.scripted) {
+      // (a scripted cursor never pans by passing an edge: director.js turns the view itself)
       want = edgeWant(pointer.mx, pointer.my, EDGE_MOUSE);
     }
   }
@@ -435,6 +440,7 @@ function frame(now) {
     look.enabled = true;
   }
 
+  director.update(dt); // a script driving the viewer, if any (before the inputs it drives)
   look.update(dt);
   pointer.update(dt);
 

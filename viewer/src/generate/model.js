@@ -71,7 +71,7 @@ export function skylightRects(state) {
   return skylightsOf(state).map((o) => ({
     x0: o.x0, x1: o.x1, z0: o.z0, z1: o.z1, y: state.height,
     w: o.x1 - o.x0, d: o.z1 - o.z0, type: o.type || 'skylight',
-    key: skylightKey(Math.min(o.x0, o.x1), Math.max(o.x0, o.x1), Math.min(o.z0, o.z1), Math.max(o.z0, o.z1), state.height),
+    // (its key, for state.screens, is only built when asked: rectKey)
   }));
 }
 
@@ -83,6 +83,11 @@ export function skylightRects(state) {
  */
 export const openingKey = (wall, u0, u1, v0, v1) => `${wall}:${u0.toFixed(2)}:${u1.toFixed(2)}:${v0.toFixed(2)}:${v1.toFixed(2)}`;
 export const skylightKey = (x0, x1, z0, z1, h) => `sky:${x0.toFixed(2)}:${x1.toFixed(2)}:${z0.toFixed(2)}:${z1.toFixed(2)}:${h.toFixed(2)}`;
+
+/** The key of an openingRects / skylightRects entry (built on demand: the search makes thousands of rects). */
+export const rectKey = (r) => (r.wall
+  ? openingKey(r.wall, r.u0, r.u1, r.v0, r.v1)
+  : skylightKey(Math.min(r.x0, r.x1), Math.max(r.x0, r.x1), Math.min(r.z0, r.z1), Math.max(r.z0, r.z1), r.y));
 
 // Hand-written (the search clones a state per option; ~4x faster than structuredClone).
 export function cloneState(s) {
@@ -172,7 +177,7 @@ export function openingRects(state) {
         wall: id, type: o.type,
         x: f.origin[0] + f.u[0] * u0, z: f.origin[2] + f.u[2] * u0,
         ux: f.u[0], uz: f.u[2], w: u1 - u0, v0, v1,
-        key: openingKey(id, u0, u1, v0, v1), o,
+        u0, u1, o, // (its key, for state.screens, is only built when asked: rectKey)
       });
     }
   }

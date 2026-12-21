@@ -1,4 +1,4 @@
-import { WORK_PLANE, dims, openingRects, skylightRects } from './model.js';
+import { WORK_PLANE, dims, openingRects, skylightRects, rectKey } from './model.js';
 import { isPassable } from './world.js';
 import { materialOf, WALL_SURFACES } from './materials.js';
 
@@ -136,7 +136,7 @@ export function reflected(state, glazed, roof = 0) {
 export function transmittance(state, r) {
   const s = state.screens;
   if (!s || r.type === 'doorway' || (r.o && isPassable(r.o))) return 1;
-  return s[r.key] ?? s['*'] ?? 1;
+  return s[rectKey(r)] ?? s['*'] ?? 1;
 }
 
 /** Daylight factor statistics on the work plane. */

@@ -247,6 +247,11 @@ export class FeelPanel {
     });
   }
 
+  /** The dial's diameter (m, at the panel's distance). */
+  get dialSize() {
+    return DIAL;
+  }
+
   /** Meshes the laser should hit while a step is open (the dial disc too). */
   get targets() {
     return [...this.items.map((i) => i.mesh), this.hit];

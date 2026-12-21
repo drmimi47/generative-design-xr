@@ -27,6 +27,10 @@ export class LookControls extends EventTarget {
     this.bounds = { x0: -ROOM.width / 2, x1: ROOM.width / 2, z0: -ROOM.depth / 2, z1: ROOM.depth / 2 };
     // Optional (p, d, dt) => p: replaces the clamp to `bounds` (main.js wires the walkable world).
     this.walk = null;
+    // Optional (dt) => { x, z } | null: a scripted walk (director.js). It may
+    // set targetYaw / targetPitch too; the step it returns goes through the
+    // same walk (collisions, doorways, switching rooms) as the keys'.
+    this.steer = null;
 
     camera.position.set(0, EYE_HEIGHT, 1.2);
     camera.rotation.order = 'YXZ';
@@ -138,6 +142,8 @@ export class LookControls extends EventTarget {
     const speed = k.has('shift') ? 3.2 : 1.8;
     const accel = 1 - Math.exp(-dt * 10);
     this.velocity.lerp(input.multiplyScalar(speed), accel);
+    const steered = this.steer?.(dt);
+    if (steered && dt > 0) this.velocity.set(steered.x / dt, 0, steered.z / dt);
 
     const p = this.camera.position;
     if (this.walk) {

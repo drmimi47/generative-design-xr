@@ -11,7 +11,9 @@
  *                  captions and previews work as they do for the mouse)
  *   pinch          presses it
  *
- * The mouse needs none of this: it has the page's own hover and click.
+ * The mouse needs none of this: it has the page's own hover and click. A
+ * scripted pointer (director.js) does: it can't move the real cursor, so it
+ * is shown and handled exactly as the hand is.
  */
 const TARGETS = '.tray button:not(:disabled), .tray .strip > span';
 
@@ -30,7 +32,8 @@ export class HandUI {
   update(started) {
     const p = this.pointer;
     let tray = null, target = null;
-    if (started && p.source === 'hand' && p.mode !== 'idle') {
+    const driven = p.source === 'hand' || (p.scripted && p.source === 'mouse');
+    if (started && driven && p.mode !== 'idle') {
       const x = p.x * window.innerWidth, y = p.y * window.innerHeight;
       const el = document.elementFromPoint(x, y);
       tray = el?.closest('.tray') ?? null;
@@ -53,7 +56,7 @@ export class HandUI {
       this.tray = tray;
       this.ring.classList.toggle('is-visible', !!tray);
     }
-    if (p.source === 'hand') p.overUI = !!tray; // (the mouse sets its own, from its events)
+    if (driven) p.overUI = !!tray; // (the mouse sets its own, from its events)
     return !!tray;
   }
 
