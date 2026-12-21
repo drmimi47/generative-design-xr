@@ -261,4 +261,4 @@ Most can be captured from the live site; the Rhino views need the full setup. Ca
   - Three.js and Vite (browser);
   - Python, OpenCV and MediaPipe (hand tracking server);
   - Rhino 8 and Grasshopper with Python 3 components.
-- Team: Patrick Rodriguez (the feel-driven tool: dial, search, walk-through world, hand tracking, Grasshopper link); Justin (materials, climate and the materials export to Rhino); Joosung Kim (the opening systems). Credit all three.
+- Team: Patrick Rodriguez (the feel-driven tool: dial, search, walk-through world, hand tracking, Grasshopper link); Justin Zhu (materials, climate and the materials export to Rhino); Joosung Kim (the adaptive opening systems that evolve as you walk, the Openings tray, and the three-room presets). Credit all three.
