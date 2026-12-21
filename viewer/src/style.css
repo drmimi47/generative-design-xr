@@ -149,6 +149,8 @@ html, body {
   transition: opacity 0.3s var(--ease), transform 0.3s var(--ease);
 }
 .toast.is-visible { opacity: 1 !important; transform: translate(-50%, 0); }
+/* Footage (?film): no fps chip, no toasts; the captions are added in the edit. */
+body.is-film #perf, body.is-film .toast { display: none !important; }
 
 /* -------------------------------------------------- in-world labels */
 .dim-label {
@@ -205,8 +207,8 @@ html, body {
   will-change: transform;
 }
 .tray[hidden] { display: none; }
-.tray-l { left: 20px; transform-origin: 0 50%; } /* turns about its outer edge (ui/sway.js) */
-.tray-r { right: 20px; transform-origin: 100% 50%; }
+.tray-l { left: calc(20px + var(--film-x, 0px)); transform-origin: 0 50%; } /* turns about its outer edge (ui/sway.js) */
+.tray-r { right: calc(20px + var(--film-x, 0px)); transform-origin: 100% 50%; }
 .tray-head, .tray-foot { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; padding: 0 2px; }
 .tray-head .dim, .tray-foot .dim { font-size: var(--fs-s); }
 .tray-head .dim { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

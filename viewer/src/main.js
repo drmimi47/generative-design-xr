@@ -30,6 +30,7 @@ import { MaterialsPanel } from './materialsPanel.js';
 import { TraySway } from './ui/sway.js';
 import { HandUI } from './ui/handUI.js';
 import { Director } from './director.js';
+import { syncLines } from './ui/lines.js';
 
 // ------------------------------------------------------------- renderer
 // Performance-first: render straight to the canvas (hardware MSAA, tone
@@ -37,8 +38,21 @@ import { Director } from './director.js';
 // shader, so no screen-space AO pass is needed.
 const stage = document.getElementById('stage');
 const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-const MAX_PR = Math.min(window.devicePixelRatio, 1.25);
-const MIN_PR = 0.6;
+// ?film (footage): full resolution, held (no adaptive drop mid-shot), and no
+// fps chip or toasts (style.css .is-film). Otherwise capped and adaptive.
+const FILM = new URLSearchParams(location.search).has('film');
+if (FILM) document.body.classList.add('is-film');
+// Footage is cut to 16:9 from the middle of a wider window: the trays move in
+// by what the crop takes off each side, so they stay whole in the frame.
+function filmInset() {
+  if (!FILM) return;
+  const x = Math.max(0, (window.innerWidth - (window.innerHeight * 16) / 9) / 2);
+  document.documentElement.style.setProperty('--film-x', `${x.toFixed(1)}px`);
+}
+filmInset();
+window.addEventListener('resize', filmInset);
+const MAX_PR = FILM ? window.devicePixelRatio : Math.min(window.devicePixelRatio, 1.25);
+const MIN_PR = FILM ? MAX_PR : 0.6;
 let pixelRatio = MAX_PR;
 renderer.setPixelRatio(pixelRatio);
 renderer.setSize(window.innerWidth, window.innerHeight);
@@ -121,7 +135,11 @@ world.onSwitch = (rec, { spawned, from }) => {
 const openings = new OpeningsLayer(scene, world, { renderer, room });
 const openingsPanel = new OpeningsPanel(openings, { toast: (t) => hud.toast(t) });
 design.openingSystems = () => openings.message(); // goes out with the design (exchange/design.json)
+design.openingScreens = () => openings.screenMeshes(world.activeId); // ... and their meshes (exchange/openings.json)
 const screensSeen = { v: -1, state: null };
+// Grasshopper follows the systems too: when a generation settles (its openness
+// is measured), the room goes out again, at most about once a second.
+let screensSendAt = 0;
 
 // ------------------------------------------------------------- sun
 // The time of day (sunlight.js SUN_TIMES): only the direct sun moves (its
@@ -166,7 +184,7 @@ const materials = new MaterialsPanel({
 // The hand reaches the trays too (the laser only hits 3D things): ui/handUI.js.
 const handUI = new HandUI(pointer);
 // A script can drive the viewer through these same inputs (footage, walkthroughs): director.js.
-const director = new Director({ camera, look, pointer, panel, feel, design, enter: () => enter(), started: () => started });
+const director = new Director({ camera, look, pointer, panel, feel, design, enter: () => enter(), started: () => started, still: (o) => renderStill(o) });
 window.director = director;
 const traySway = new TraySway(camera, document.querySelector('.hud'), [
   document.getElementById('gen-tray'), document.getElementById('mat-tray'),
@@ -472,6 +490,11 @@ function frame(now) {
     screensSeen.v = openings.screensVersion;
     design.setScreens(openings.screens(world.activeId));
     screensSeen.state = design.state;
+    screensSendAt ||= performance.now() + 800;
+  }
+  if (screensSendAt && performance.now() >= screensSendAt) {
+    screensSendAt = 0;
+    if (world.isKept(world.active)) design.send(link);
   }
   openingsPanel.tick();
   materials.tick();
@@ -501,6 +524,66 @@ window.addEventListener('resize', () => {
   setPixelRatio(pixelRatio);
   labels.setSize(w, h);
 });
+
+/**
+ * ?film&shot=<name> (dev server only): play scripts/shots/<name>.js on its
+ * own, with no automation attached to the tab. The page first fills with a
+ * calibration colour for 1.5 s (where and when the footage starts), and each
+ * event is logged by the dev server (vite.config.js /__shot).
+ */
+const SHOT = import.meta.env.DEV ? new URLSearchParams(location.search).get('shot') : null;
+if (SHOT) {
+  const send = (event) => fetch('/__shot', {
+    method: 'POST',
+    body: JSON.stringify({ shot: SHOT, event, t: Date.now(), w: innerWidth, h: innerHeight, dpr: devicePixelRatio }),
+  }).catch(() => {});
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  (async () => {
+    const mark = document.createElement('div');
+    mark.style.cssText = 'position:fixed;inset:0;background:#ff00ff;z-index:99999';
+    document.body.appendChild(mark);
+    await sleep(8000); // time to bring the window forward
+    send('mark-off');
+    mark.remove();
+    await sleep(600);
+    const { default: shot } = await import(/* @vite-ignore */ `/scripts/shots/${SHOT.replace(/[^\w-]/g, '')}.js`);
+    send('start');
+    try {
+      await shot(director);
+      send('end');
+    } catch (e) {
+      send(`error: ${e.message}`);
+    }
+  })();
+}
+
+/**
+ * One frame at `height` device pixels (the archive wants >= 3000 on the short
+ * side), as a PNG blob: what the canvas shows (the room, the dial and its
+ * chips; not the DOM trays). `pose` ({ position, target, fov }) renders from a
+ * free camera instead (aerials), without what is attached to your view (the
+ * dial). The screen's own resolution comes back afterwards.
+ */
+async function renderStill({ height = 3000, pose = null } = {}) {
+  const prev = pixelRatio;
+  renderer.setPixelRatio(height / window.innerHeight);
+  renderer.setSize(window.innerWidth, window.innerHeight);
+  syncLines(); // strokes keep their proportions at the new resolution
+  let cam = camera;
+  const attached = camera.children.map((c) => [c, c.visible]);
+  if (pose) {
+    cam = new THREE.PerspectiveCamera(pose.fov ?? camera.fov, camera.aspect, 0.05, 500);
+    cam.position.set(pose.position.x, pose.position.y, pose.position.z);
+    cam.lookAt(pose.target.x, pose.target.y, pose.target.z);
+    for (const [c] of attached) c.visible = false;
+  }
+  renderer.render(scene, cam);
+  const blob = await new Promise((r) => renderer.domElement.toBlob(r, 'image/png')); // (a snapshot taken at the call)
+  for (const [c, v] of attached) c.visible = v;
+  setPixelRatio(prev);
+  syncLines();
+  return blob;
+}
 
 // Debug handle for the console.
 window.aai = { scene, camera, link, pointer, laser, design, room, feel, facing, edge, look, world, worldView, worldLight, openings, openingsPanel, materials, renderer, labels, perf };

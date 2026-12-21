@@ -6,6 +6,12 @@ Rules (all derived from the rectangle the user drew with their hand):
   * a transom (top light) when the window is taller than 1.8 m
   * a glass pane in the middle of the frame, and a sill outside
 
+Screens: a window that carries one of the viewer's opening systems (a
+Voronoi screen, fins, louvers ... see OPENINGS) gets that very pattern as a
+mesh, in place of its glass and mullions, like the viewer shows it; its
+outer frame and sill stay. The screens come out with the sills (they preview
+in the same light grey; EXPORT 3DM puts them on Window::Screen).
+
 Materials: in a wall given a material in the viewer, the frame is centred in
 that material's thickness (as ROOM builds it); otherwise in `wall`.
 
@@ -15,7 +21,7 @@ Inputs
     profile    (float)  frame member width, m
     max_pane   (float)  widest allowed pane, m
 Outputs
-    frames, glass, sills   (Breps)
+    frames, glass, sills   (Breps; sills also carries the screens, as Meshes)
     info                   summary text
 """
 import math
@@ -33,6 +39,10 @@ def thickness_for(plane, default):
     z = plane.ZAxis
     side = ("north" if z.Y < 0 else "south") if abs(z.Y) > abs(z.X) else ("east" if z.X < 0 else "west")
     return mats[side]["thickness"] if mats.get(side) else default
+
+def shared_screens():
+    doc = ghenv.Component.OnPingDocument()
+    return sc.sticky.get("gd_screens:%s" % (doc.DocumentID if doc else ""), [])
 
 FRAME_DEPTH = 0.07
 MULLION = 0.04
@@ -57,6 +67,7 @@ fw = profile or 0.05
 mp = max_pane or 0.9
 
 frames, glass, sills, lines = [], [], [], []
+screens = shared_screens()
 for r in rects or []:
     pl, w, h = r.Plane, r.Width, r.Height
     t = thickness_for(pl, t0)
@@ -69,6 +80,13 @@ for r in rects or []:
         (0, fw, fw, h - fw),      # left jamb
         (w - fw, w, fw, h - fw),  # right jamb
     ]
+    screen = next((s for s in screens if s["center"].DistanceTo(r.Center) < 0.05), None)
+    if screen:  # the system fills the opening: outer frame, the pattern, the sill
+        frames += [box(pl, *m, z0, z1) for m in members]
+        sills.append(box(pl, -0.04, w + 0.04, -0.035, 0, -t - 0.05, -t / 2))
+        sills.append(screen["mesh"])
+        lines.append("%.2f x %.2f m · %s screen" % (w, h, screen["system"]))
+        continue
     panes = max(1, math.ceil((w - 2 * fw) / mp))
     bay = (w - 2 * fw) / panes
     for i in range(1, panes):

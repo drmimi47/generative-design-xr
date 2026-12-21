@@ -16,6 +16,11 @@ Outputs
     width, depth, height   interior room size (m)
     info           status text (lists each surface's material)
 
+Screens: with the opening systems on (the viewer's Evolve), openings.json
+also carries `screens`: the pattern in each window as a triangle mesh
+(vertices, faces, its window's `center`, the `system` and how `open` it is).
+They go to WINDOW the same way, through sc.sticky["gd_screens:<document id>"].
+
 Materials: openings.json also carries what each surface is made of
 (`materials`: north / east / south / west / floor / ceiling -> { name,
 reflectance, thickness, color, fit } or null) and the site's `climate`. They
@@ -92,6 +97,7 @@ window_rects, door_rects = [], []
 width, depth, height = 7.2, 6.0, 3.0
 info = ""
 materials, climate = {}, None
+screens = []
 read_ok = True  # False while the file is mid-write: keep the materials shared last time
 
 if not src:
@@ -127,11 +133,28 @@ else:
                 "%s %s (%.2f m)" % (k, v["name"], v["thickness"]) for k, v in sorted(materials.items()))
         if climate and materials:
             info += "\nclimate: %s" % climate.get("name", "?")
+        for s in data.get("screens") or []:
+            v, f = s.get("vertices") or [], s.get("faces") or []
+            mesh = rg.Mesh()
+            for i in range(0, len(v) - 2, 3):
+                mesh.Vertices.Add(v[i], v[i + 1], v[i + 2])
+            for i in range(0, len(f) - 2, 3):
+                mesh.Faces.AddFace(f[i], f[i + 1], f[i + 2])
+            mesh.Vertices.CombineIdentical(True, True)
+            mesh.Normals.ComputeNormals()
+            mesh.Compact()
+            screens.append({"mesh": mesh, "center": rg.Point3d(*s["center"]),
+                            "system": s.get("system"), "open": s.get("open")})
+        if screens:
+            info += "\nscreens: " + ", ".join(
+                "%s%s" % (s["system"], " %d %% open" % round(100 * s["open"]) if s["open"] is not None else "")
+                for s in screens)
 
 # Share the materials with ROOM / WINDOW / DOORWAY / EXPORT 3DM (see the docstring).
 _doc = ghenv.Component.OnPingDocument()
 if read_ok:
     sc.sticky["gd_materials:%s" % (_doc.DocumentID if _doc else "")] = {"surfaces": materials, "climate": climate}
+    sc.sticky["gd_screens:%s" % (_doc.DocumentID if _doc else "")] = screens
 
 units = Rhino.RhinoDoc.ActiveDoc.ModelUnitSystem
 if units != Rhino.UnitSystem.Meters:

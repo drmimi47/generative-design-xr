@@ -35,6 +35,7 @@ LAYERS = [
     ("Window::Frame", (44, 44, 48), 0.0, "frames"),
     ("Window::Glass", (170, 200, 222), 0.6, "glass"),
     ("Window::Sill", (196, 196, 192), 0.0, "sills"),
+    ("Window::Screen", (217, 214, 207), 0.0, None),  # the opening systems' meshes (they arrive with sills)
     ("Doorway::Lining", (204, 182, 150), 0.0, "linings"),
     ("Doorway::Threshold", (150, 132, 108), 0.0, "thresholds"),
 ]
@@ -195,8 +196,14 @@ if export:
             model.Objects.AddBrep(brep, attrs)
 
         for full, rgb, transparency, var in LAYERS:
-            for brep in as_list(globals().get(var)):
+            for brep in as_list(globals().get(var)) if var else []:
                 if brep is None:
+                    continue
+                if isinstance(brep, Rhino.Geometry.Mesh):  # a window's screen (WINDOW)
+                    attrs = Rhino.DocObjects.ObjectAttributes()
+                    attrs.LayerIndex = layers.get("Window::Screen", (217, 214, 207), 0.0)
+                    model.Objects.AddMesh(brep, attrs)
+                    count += 1
                     continue
                 surface = wall_side(brep) if var == "walls" else "floor" if var == "floor" else None
                 mat = mats.get(surface) if surface else None

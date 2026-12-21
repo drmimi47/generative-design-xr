@@ -180,6 +180,17 @@ export class Design {
       // definition's own wall thickness and layer), and the site's climate.
       materials: this.#materialsForRhino(),
       climate: { id: this.climate, name: CLIMATES[this.climate].name },
+      // Added for the opening systems: the screen in each window as a mesh
+      // (vertices x, y, z, ... and triangles a, b, c, ...), in this frame, so
+      // Rhino shows the very pattern the viewer shows. Empty when they're off.
+      screens: (this.openingScreens?.() ?? []).map((m) => {
+        const vertices = [];
+        for (let i = 0; i < m.v.length; i += 3) vertices.push(...P(m.v[i], m.v[i + 1], m.v[i + 2]));
+        return {
+          key: m.key, system: m.system, open: m.open == null ? null : round(m.open),
+          center: P(m.centre.x, m.centre.y, m.centre.z), vertices, faces: m.f,
+        };
+      }),
     };
   }
 

@@ -428,7 +428,8 @@ async def main(args: argparse.Namespace) -> None:
             if not any(c is not ws for c in server.connections):
                 tracker.set_wanted(False)
 
-    async with serve(handler, args.host, args.port, max_size=2**20) as server:
+    # 16 MB: the openings message carries the opening systems as meshes.
+    async with serve(handler, args.host, args.port, max_size=2**24) as server:
         log(f"websocket on ws://{args.host}:{args.port}")
         tracker.start()
         last_seq, last_status = -1, None

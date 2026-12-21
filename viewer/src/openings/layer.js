@@ -166,6 +166,30 @@ export class OpeningsLayer {
     return out;
   }
 
+  /**
+   * The systems in the windows of room `roomId` as they stand, for Grasshopper
+   * (design.js openingsMessage): each one's triangles in world coordinates
+   * ({ key, system, open, centre, v: [x, y, z, ...], f: [a, b, c, ...] }).
+   * Skylights are left out: the Rhino room has no roof openings to put them in.
+   */
+  screenMeshes(roomId) {
+    const out = [];
+    if (!this.on) return out;
+    const p = new THREE.Vector3();
+    for (const [, r] of this.records) {
+      if (r.o.room !== roomId || r.o.sky || !r.mesh) continue;
+      const g = r.mesh.geometry, pos = g.attributes.position;
+      const v = new Array(pos.count * 3);
+      for (let i = 0; i < pos.count; i++) {
+        p.fromBufferAttribute(pos, i).applyMatrix4(r.mesh.matrix);
+        v[3 * i] = p.x; v[3 * i + 1] = p.y; v[3 * i + 2] = p.z;
+      }
+      const f = g.index ? Array.from(g.index.array) : Array.from({ length: pos.count }, (_, i) => i);
+      out.push({ key: r.o.key, system: r.genome.system, open: r.open ?? null, centre: r.o.centre, v, f });
+    }
+    return out;
+  }
+
   /** Fill every opening with a fresh system. */
   start() {
     this.on = true;
